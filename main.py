@@ -161,14 +161,17 @@ class LoginDialog(LoginDialogUI, _LoginBase):
             cursor.execute(sql_query, (email,))
             row = cursor.fetchone()
             connection.close()
-            print(row)
-            password_check = check_password(password, row[4])
-            if password_check and row[3] != None:
-                self.current_employee = {"id" : row[0], "name": row[1], "email" : row[3], "role" : row[8]}
-                self.accept()
-            else:
+            if row == None:
                 self.lblError.setText("Enter correct email and password.")
-                self.lblError.setVisible(True)  
+                self.lblError.setVisible(True)
+            else:  
+                password_check = check_password(password, row[4])
+                if password_check:
+                    self.current_employee = {"id" : row[0], "name": row[1], "email" : row[3], "role" : row[8]}
+                    self.accept()
+                else:
+                    self.lblError.setText("Enter correct email and password.")
+                    self.lblError.setVisible(True)  
 
 # ===========================================================================
 # PAGE 0 – New Sale  (sale_page.ui)
