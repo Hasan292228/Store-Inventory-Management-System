@@ -112,7 +112,23 @@ def _fill_table(table_widget, rows, stretch_col: int = 0):
                 else QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(c, mode)
 
+def insert_row_data(table_widget, row_index, data_list):
+    """
+    Inserts a row at a specific index in a given QTableWidget and populates it.
+    Accessible by any class or module.
+    """
+    table_widget.insertRow(row_index)
+    for col_index, value in enumerate(data_list):
+        # QTableWidgetItem strictly requires a string value
+        item = QTableWidgetItem(str(value))
+        table_widget.setItem(row_index, col_index, item)
 
+def append_row_data(table_widget, data_list):
+    """
+    Finds the bottom of the given QTableWidget and appends a new row of data.
+    """
+    current_rows = table_widget.rowCount()
+    insert_row_data(table_widget, current_rows, data_list)
 # ===========================================================================
 # LOGIN DIALOG  (login.ui)
 # Widgets: edEmail, edPassword, chkShowPassword, lblError, btnLogin, btnCancel
@@ -145,15 +161,6 @@ class LoginDialog(LoginDialogUI, _LoginBase):
             self.lblError.setText('Please enter your email and password.')
             self.lblError.setVisible(True)
             return
-        # TODO: Replace the stub below with a real database check.
-        #
-        #   STEPS:
-        #   1.  Open connection: connection = get_connection()
-        #   2.  Write SQL query to fetch employee details (including PasswordHash and Role) by Email.
-        #   3.  Fetch row and close connection.
-        #   4.  Verify password with check_password(password, row[3]).
-        #   5.  If valid, set self.current_employee with id, name, email, and role, then self.accept().
-        #       Otherwise, show error in self.lblError.
         if email != "" and password != "":
             connection = get_connection()
             cursor = connection.cursor()
@@ -190,6 +197,7 @@ class SalePage(SalePageUI, _SaleBase):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setupUi(self)
+        self._active_voucher = None  # Stores {'pct': float, 'categories': set()} when voucher is applied
         self._connect_signals()
 
     def _connect_signals(self):
@@ -202,8 +210,19 @@ class SalePage(SalePageUI, _SaleBase):
         # TODO: Connect btnCompleteSale.clicked → self._complete_sale
         # TODO: Connect btnCancelSale.clicked   → self._cancel_sale
         # TODO: Connect btnRegisterCustomer.clicked → open customer registration form
-        pass
+        self.btnAddItem.clicked.connect(self._add_item_to_sale)
+        self.btnRemoveItem.clicked.connect(self._remove_selected_item)
+        self.btnClearSale.clicked.connect(self._clear_sale)
+        self.btnFindCustomer.clicked.connect(self._find_customer)
+        self.btnApplyPoints.clicked.connect(self._apply_points)
+        self.btnApplyVoucher.clicked.connect(self._apply_voucher)
+        self.btnCompleteSale.clicked.connect(self._complete_sale)
+        self.btnCancelSale.clicked.connect(self._cancel_sale)
+        self.btnRegisterCustomer.clicked.connect(self._go_to_customer_page)
 
+    def _go_to_customer_page(self):
+        if self.parent():
+            self.parent().navList.setCurrentRow(5)
     def refresh(self):
         """Called when this page becomes visible."""
         self.dteSaleDate.setDate(QDate.currentDate())
@@ -226,8 +245,24 @@ class SalePage(SalePageUI, _SaleBase):
         where Price Paid = SalePrice * Qty.
         Then call self._recalculate_totals().
         """
-        pass
-
+        barcode = self.edBarcode.text().strip()
+        spnQty = int(self.spnQty.value())
+        check = False
+        check = barcode != "" and spnQty > 0
+        if check:
+            connection = get_connection()
+            cur = connection.cursor()
+            product_query = "SELECT Name, SalePrice, CategoryName, StockQty From Products WHERE Barcode = ?"
+            cur.execute(product_query, (barcode,))
+            row  = cur.fetchone()
+            connection.close()
+            if row != None and int(row[3]) >= spnQty:
+                self.lblProductInfo.setVisible(False)
+                append_row_data(self.tblSaleItems,[barcode, row[0], spnQty, row[1], row[1]*spnQty])
+                self._recalculate_totals()
+            else:
+                self.lblProductInfo.setText("Wrong Barcode or quantity exceeds Stock Quantity")
+                self.lblProductInfo.setVisible(True)
     def _remove_selected_item(self):
         """
         TODO:
@@ -235,7 +270,10 @@ class SalePage(SalePageUI, _SaleBase):
         - If row >= 0: self.tblSaleItems.removeRow(row)
         - Call self._recalculate_totals()
         """
-        pass
+        row = self.tblSaleItems.currentRow()
+        if row >= 0:
+            self.tblSaleItems.removeRow(row)
+            self._recalculate_totals()
 
     def _clear_sale(self):
         """
@@ -247,8 +285,23 @@ class SalePage(SalePageUI, _SaleBase):
         - Reset lblDiscountInfo, lblPointsValue
         - spnPointsToRedeem.setValue(0), disable btnApplyPoints
         """
-        pass
-
+        self.tblSaleItems.setRowCount(0)
+        self.edBarcode.clear()
+        self.edCustomerSearch.clear()
+        self.edVoucher.clear()
+        self.lblCustomerName.clear()
+        self.lblLoyalty.clear()
+        self.lblProductInfo.clear()
+        self.lblSubtotal.setText("Rs 0.00")
+        self.lblDiscountAmt.setText("- Rs 0.00")
+        self.lblPointsAmt.setText("- Rs 0.00")
+        self.lblTax.setText("Rs 0.00")
+        self.lblTotal.setText("Rs 0.00")
+        self.lblDiscountInfo.clear()
+        self.lblPointsValue.clear()
+        self.spnPointsToRedeem.setValue(0)
+        self.btnApplyPoints.setDisabled(True)
+        self._active_voucher = None
     def _find_customer(self):
         """
         TODO: Write SQL query to look up customer and loyalty card details
@@ -256,8 +309,21 @@ class SalePage(SalePageUI, _SaleBase):
         Display information in lblCustomerName and lblLoyalty.
         Enable spnPointsToRedeem and btnApplyPoints if card is Active.
         """
-        pass
-
+        LoyaltyCard = self.edCustomerSearch.text().strip()
+        connection = get_connection()
+        cur = connection.cursor()
+        CardLookUp = "select Concat(FirstName, ' ', LastName) as Name, (CASE WHEN GetDate() > ExpiryDate THEN 'Inactive' ELSE 'Active' END) as Status, Points from Customers join LoyaltyCards on Customers.CustomerID = LoyaltyCards.CustomerID where CardCode = ?"
+        cur.execute(CardLookUp, LoyaltyCard)
+        row = cur.fetchone()
+        if row != None:
+            CustomerText = "Customer Name: " + row[0]
+            LoyaltyCardText = "Card:- " + LoyaltyCard + "  Status:- " + str(row[1]) + "  Points:- " + str(row[2])
+            self.lblCustomerName.setText(CustomerText)
+            self.lblLoyalty.setText(LoyaltyCardText)
+            self.spnPointsToRedeem.setEnabled(True)
+            self.btnApplyPoints.setEnabled(True)
+        else:
+            self.lblCustomerName.setText("Incorrect Card")
     def _apply_points(self):
         """
         TODO:
@@ -266,26 +332,44 @@ class SalePage(SalePageUI, _SaleBase):
         - Convert points to currency (e.g. 1 point = Rs 1.0 – confirm with instructor)
         - Update lblPointsValue and call self._recalculate_totals()
         """
-        pass
+        val = int(self.spnPointsToRedeem.value())
+        ind = self.lblLoyalty.text().find("Points:- ")
+        loyalty_text = self.lblLoyalty.text()
+        max_val = int(loyalty_text[ind+9:])
+        if (val <= max_val):
+            currency = val/100.0
+            self.lblPointsValue.setText(str(val) + " Points" + " = " + "Rs." + str(currency))
 
     def _apply_voucher(self):
         """
-        TODO:
-        - Read edVoucher.text().strip()
-        - TODO: Validate voucher code is not empty.
-        - Write SQL query to look up active discount details by VoucherCode.
-        - TODO: Validate subtotal >= MinOrderAmt and (MaxOrderAmt IS NULL or subtotal <= MaxOrderAmt).
-        - Apply discount and call self._recalculate_totals()
+        TODO: Apply Category-Level Voucher Discount
+        1. Read voucher code from edVoucher.text().strip().
+        2. TODO: Validate voucher code is not empty.
+        3. Write SQL query with parameters to look up active discount from Discounts table by VoucherCode
+           (ensure current date is between StartDate and EndDate).
+        4. TODO: Validate order subtotal against MinOrderAmt and MaxOrderAmt (if specified).
+        5. Write SQL query with parameters to fetch all eligible CategoryNames from CategoryDiscounts table
+           matching this DiscountID.
+        6. Store active voucher details (e.g. self._active_voucher = {'pct': discount_percentage, 'categories': set(categories)}).
+        7. Display feedback in lblDiscountInfo (e.g. f"{pct}% discount on eligible categories applied!").
+        8. Call self._recalculate_totals() to calculate discount on eligible items.
         """
         pass
 
     def _recalculate_totals(self):
         """
         TODO:
-        Walk tblSaleItems and sum column 4 (Price Paid) for the subtotal.
-        Subtract voucher and points discounts.
-        Add tax (look up CategoryName -> Categories.TaxRate for each item).
-        Update: lblSubtotal, lblDiscountAmt, lblPointsAmt, lblTax, lblTotal
+        1. Walk tblSaleItems and compute total subtotal from column 4 (Price Paid).
+        2. Calculate category-level voucher discount:
+           - If a voucher is active, check each item's CategoryName (query or look up from Products table).
+           - If the product's category is in self._active_voucher['categories']:
+                 item_discount = item_total * (self._active_voucher['pct'] / 100.0)
+                 accumulate item_discount into total_voucher_discount.
+           - Products not belonging to an eligible category receive no discount.
+        3. Subtract points discount (if redeemed).
+        4. Add tax based on category tax rate (look up CategoryName -> Categories.TaxRate for each item).
+        5. Final total = subtotal - total_voucher_discount - points_discount + tax.
+        6. Update labels: lblSubtotal, lblDiscountAmt, lblPointsAmt, lblTax, lblTotal.
         """
         pass
 

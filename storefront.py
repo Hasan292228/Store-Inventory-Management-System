@@ -230,6 +230,7 @@ class StorefrontWindow(StorefrontWindowUI, _StorefrontBase):
         self.customer = customer  # (CustomerID, Email, PasswordHash, FirstName, LastName, Contact)
         self._cart_items = []     # List of dicts: {barcode, name, qty, unit_price}
         self._voucher_discount_pct = 0.0
+        self._voucher_categories = set()  # Set of CategoryNames eligible for the active voucher
         self._points_redeemed = 0
         self._points_val = 0.0
 
@@ -372,13 +373,17 @@ class StorefrontWindow(StorefrontWindowUI, _StorefrontBase):
 
     def _apply_voucher(self):
         """
-        TODO:
+        TODO: Apply Category-Level Voucher Discount
         1. Read code = self.edVoucher.text().strip().
-        2. Write SQL query to fetch active discount information by VoucherCode.
-        3. Validate MinOrderAmt / MaxOrderAmt against current subtotal.
-        4. If valid: set self._voucher_discount_pct = DiscountPercentage
-                     self.lblVoucherInfo.setText(f"{DiscountPercentage:.0f}% discount applied!")
-        5. If invalid: self.lblVoucherInfo.setText("Invalid or expired voucher code.")
+        2. Write SQL query with parameters to fetch active discount information by VoucherCode from Discounts table.
+        3. Validate MinOrderAmt / MaxOrderAmt against current cart subtotal.
+        4. Write SQL query with parameters to fetch all CategoryNames linked to this DiscountID from CategoryDiscounts table.
+        5. If valid:
+               self._voucher_discount_pct = DiscountPercentage
+               self._voucher_categories = set(fetched_categories)
+               self.lblVoucherInfo.setText(f"{DiscountPercentage:.0f}% discount on eligible categories applied!")
+           Else:
+               self.lblVoucherInfo.setText("Invalid or expired voucher code.")
         6. Call self._recalculate_cart_totals().
         """
         pass
@@ -399,13 +404,18 @@ class StorefrontWindow(StorefrontWindowUI, _StorefrontBase):
         """
         TODO:
         1. Loop through self._cart_items to compute subtotal (sum of qty * unit_price).
-        2. Compute voucher discount: subtotal * (self._voucher_discount_pct / 100.0).
+        2. Compute voucher discount per item based on product category:
+           - For each item in self._cart_items, check its CategoryName (query or look up from Products).
+           - If CategoryName is in self._voucher_categories:
+                 item_discount = (qty * unit_price) * (self._voucher_discount_pct / 100.0)
+                 accumulate item_discount into total_voucher_discount.
+           - Items in non-qualifying categories receive no discount.
         3. Points discount = self._points_val (already set in _apply_points).
         4. Compute tax from category tax rates (e.g. fetch TaxRate from Categories and apply per item).
-        5. Final total = subtotal - voucher_discount - points_discount + tax.
+        5. Final total = subtotal - total_voucher_discount - points_discount + tax.
         6. Update labels:
                self.lblSubtotal.setText(f"Rs {subtotal:.2f}")
-               self.lblDiscountAmt.setText(f"- Rs {voucher_discount:.2f}")
+               self.lblDiscountAmt.setText(f"- Rs {total_voucher_discount:.2f}")
                self.lblPointsAmt.setText(f"- Rs {points_discount:.2f}")
                self.lblTax.setText(f"Rs {tax:.2f}")
                self.lblTotal.setText(f"Rs {total:.2f}")
