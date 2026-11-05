@@ -141,12 +141,10 @@ class LoginDialog(LoginDialogUI, _LoginBase):
         email    = self.edEmail.text().strip()
         password = self.edPassword.text()
 
-        # TODO: Validate - show lblError if email or password is blank.
-        #   if not email or not password:
-        #       self.lblError.setText("Please enter your email and password.")
-        #       self.lblError.setVisible(True)
-        #       return
-
+        if email == "" or password == "":
+            self.lblError.setText('Please enter your email and password.')
+            self.lblError.setVisible(True)
+            return
         # TODO: Replace the stub below with a real database check.
         #
         #   STEPS:
@@ -156,19 +154,21 @@ class LoginDialog(LoginDialogUI, _LoginBase):
         #   4.  Verify password with check_password(password, row[3]).
         #   5.  If valid, set self.current_employee with id, name, email, and role, then self.accept().
         #       Otherwise, show error in self.lblError.
-
-        # ── STUB (remove when you implement the real check above) ──────────
-        if email and password:
-            # STUB sets role to 'Manager' so all pages are visible during development.
-            # Replace with the real role from the database row (row[4]).
-            self.current_employee = {"email": email, "name": email, "role": "Manager"}
-            self.lblError.setVisible(False)
-            self.accept()
-        else:
-            self.lblError.setText("Enter email and password.")
-            self.lblError.setVisible(True)
-        # ───────────────────────────────────────────────────────────────────
-
+        if email != "" and password != "":
+            connection = get_connection()
+            cursor = connection.cursor()
+            sql_query = "SELECT * from Employees WHERE Email = ?"
+            cursor.execute(sql_query, (email,))
+            row = cursor.fetchone()
+            connection.close()
+            print(row)
+            password_check = check_password(password, row[4])
+            if password_check and row[3] != None:
+                self.current_employee = {"id" : row[0], "name": row[1], "email" : row[3], "role" : row[8]}
+                self.accept()
+            else:
+                self.lblError.setText("Enter correct email and password.")
+                self.lblError.setVisible(True)  
 
 # ===========================================================================
 # PAGE 0 – New Sale  (sale_page.ui)
