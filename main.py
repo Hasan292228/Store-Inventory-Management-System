@@ -1,0 +1,1405 @@
+"""
+main.py  –  Retail Manager (Employees & Managers Portal)
+=========================================================
+Database  : RetailStoreDB  (SQL Server)
+Driver    : pyodbc  (pip install pyodbc)
+Security  : bcrypt  (pip install bcrypt)
+Auth      : Windows Authentication
+Server    : .\\SQLEXPRESS
+
+HOW TO USE THIS FILE
+--------------------
+1.  Every method whose name starts with populate_ is already structured
+    for you – it opens a connection, runs a query, and fills a table/widget.
+    Complete the SQL queries inside (marked with # TODO: Write query).
+
+2.  Every action you must implement has a # TODO: comment with clear
+    step-by-step instructions.
+
+3.  Validation that was previously enforced by SQL CHECK constraints is
+    now your responsibility in Python. Each form has matching # TODO: Validate
+    comments.
+"""
+
+import sys
+import os
+import pyodbc
+import bcrypt
+from PyQt6 import uic
+from PyQt6.QtCore import QDate
+from PyQt6.QtWidgets import (
+    QApplication, QDialog, QMainWindow, QWidget,
+    QTableWidgetItem, QHeaderView, QMessageBox, QListWidgetItem
+)
+from PyQt6.QtCore import Qt
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+
+def _ui(filename: str) -> str:
+    return os.path.join(_HERE, filename)
+
+# ---------------------------------------------------------------------------
+# Load all .ui types once at import time
+# ---------------------------------------------------------------------------
+LoginDialogUI,      _LoginBase      = uic.loadUiType(_ui("login.ui"))
+MainWindowUI,       _MainBase       = uic.loadUiType(_ui("main_window.ui"))
+SalePageUI,         _SaleBase       = uic.loadUiType(_ui("sale_page.ui"))
+SalesHistPageUI,    _SalesHistBase  = uic.loadUiType(_ui("sales_history_page.ui"))
+RefundsPageUI,      _RefundsBase    = uic.loadUiType(_ui("refunds_page.ui"))
+ProductsPageUI,     _ProductsBase   = uic.loadUiType(_ui("products_page.ui"))
+CatalogRulesPageUI, _CatalogBase    = uic.loadUiType(_ui("categories_discounts_page.ui"))
+CustomersPageUI,    _CustomersBase  = uic.loadUiType(_ui("customers_page.ui"))
+SuppliersPageUI,    _SuppliersBase  = uic.loadUiType(_ui("suppliers_restock_page.ui"))
+EmployeesPageUI,    _EmployeesBase  = uic.loadUiType(_ui("employees_page.ui"))
+
+
+# ===========================================================================
+# DATABASE CONNECTION
+# ===========================================================================
+
+def get_connection() -> pyodbc.Connection:
+    """
+    Returns an open connection to RetailStoreDB via Windows Authentication.
+    Always call connection.close() when done.
+    """
+    return pyodbc.connect(
+        "DRIVER={ODBC Driver 17 for SQL Server};"
+        "SERVER=.\\SQLEXPRESS;"
+        "DATABASE=RetailStoreDB;"
+        "Trusted_Connection=yes;"
+    )
+
+
+# ===========================================================================
+# PASSWORD SECURITY (bcrypt)
+# ===========================================================================
+
+def hash_password(plain_password: str) -> str:
+    """Hashes a plaintext password with bcrypt. Returns a UTF-8 hash string."""
+    salt = bcrypt.gensalt()
+    return bcrypt.hashpw(plain_password.encode("utf-8"), salt).decode("utf-8")
+
+
+def check_password(plain_password: str, hashed_password: str) -> bool:
+    """Returns True if plain_password matches the stored bcrypt hash."""
+    try:
+        return bcrypt.checkpw(
+            plain_password.encode("utf-8"),
+            hashed_password.encode("utf-8")
+        )
+    except Exception:
+        return False
+
+
+# ===========================================================================
+# HELPER – generic table filler
+# ===========================================================================
+
+def _fill_table(table_widget, rows, stretch_col: int = 0):
+    """Clears and repopulates a QTableWidget from a list of pyodbc rows."""
+    table_widget.setRowCount(0)
+    for row_index, row_data in enumerate(rows):
+        table_widget.insertRow(row_index)
+        for col_index, cell in enumerate(row_data):
+            table_widget.setItem(
+                row_index, col_index,
+                QTableWidgetItem("" if cell is None else str(cell))
+            )
+    header = table_widget.horizontalHeader()
+    for c in range(table_widget.columnCount()):
+        mode = (QHeaderView.ResizeMode.Stretch
+                if c == stretch_col
+                else QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(c, mode)
+
+
+# ===========================================================================
+# LOGIN DIALOG  (login.ui)
+# Widgets: edEmail, edPassword, chkShowPassword, lblError, btnLogin, btnCancel
+# ===========================================================================
+
+class LoginDialog(LoginDialogUI, _LoginBase):
+    """Staff sign-in dialog. Sets current_employee on success."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setupUi(self)
+        self.current_employee = None
+        self.chkShowPassword.toggled.connect(self._toggle_password)
+        self.btnLogin.clicked.connect(self._handle_login)
+
+    def _toggle_password(self, checked: bool):
+        from PyQt6.QtWidgets import QLineEdit
+        self.edPassword.setEchoMode(
+            QLineEdit.EchoMode.Normal if checked else QLineEdit.EchoMode.Password
+        )
+
+    def _handle_login(self):
+        """
+        Validates staff credentials against Employees table using bcrypt.
+        """
+        email    = self.edEmail.text().strip()
+        password = self.edPassword.text()
+
+        # TODO: Validate - show lblError if email or password is blank.
+        #   if not email or not password:
+        #       self.lblError.setText("Please enter your email and password.")
+        #       self.lblError.setVisible(True)
+        #       return
+
+        # TODO: Replace the stub below with a real database check.
+        #
+        #   STEPS:
+        #   1.  Open connection: connection = get_connection()
+        #   2.  Write SQL query to fetch employee details (including PasswordHash and Role) by Email.
+        #   3.  Fetch row and close connection.
+        #   4.  Verify password with check_password(password, row[3]).
+        #   5.  If valid, set self.current_employee with id, name, email, and role, then self.accept().
+        #       Otherwise, show error in self.lblError.
+
+        # ── STUB (remove when you implement the real check above) ──────────
+        if email and password:
+            # STUB sets role to 'Manager' so all pages are visible during development.
+            # Replace with the real role from the database row (row[4]).
+            self.current_employee = {"email": email, "name": email, "role": "Manager"}
+            self.lblError.setVisible(False)
+            self.accept()
+        else:
+            self.lblError.setText("Enter email and password.")
+            self.lblError.setVisible(True)
+        # ───────────────────────────────────────────────────────────────────
+
+
+# ===========================================================================
+# PAGE 0 – New Sale  (sale_page.ui)
+# Widgets: edBarcode, spnQty, btnAddItem, lblProductInfo,
+#          tblSaleItems, btnRemoveItem, btnClearSale,
+#          edCustomerSearch, btnFindCustomer, lblCustomerName, lblLoyalty,
+#          btnRegisterCustomer, spnPointsToRedeem, btnApplyPoints, lblPointsValue,
+#          edVoucher, btnApplyVoucher, lblDiscountInfo,
+#          lblSaleId, dteSaleDate, cmbPaymentType,
+#          lblSubtotal, lblDiscountAmt, lblPointsAmt, lblTax, lblTotal,
+#          btnCancelSale, btnCompleteSale
+# ===========================================================================
+
+class SalePage(SalePageUI, _SaleBase):
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setupUi(self)
+        self._connect_signals()
+
+    def _connect_signals(self):
+        # TODO: Connect btnAddItem.clicked      → self._add_item_to_sale
+        # TODO: Connect btnRemoveItem.clicked   → self._remove_selected_item
+        # TODO: Connect btnClearSale.clicked    → self._clear_sale
+        # TODO: Connect btnFindCustomer.clicked → self._find_customer
+        # TODO: Connect btnApplyPoints.clicked  → self._apply_points
+        # TODO: Connect btnApplyVoucher.clicked → self._apply_voucher
+        # TODO: Connect btnCompleteSale.clicked → self._complete_sale
+        # TODO: Connect btnCancelSale.clicked   → self._cancel_sale
+        # TODO: Connect btnRegisterCustomer.clicked → open customer registration form
+        pass
+
+    def refresh(self):
+        """Called when this page becomes visible."""
+        self.dteSaleDate.setDate(QDate.currentDate())
+
+    def _add_item_to_sale(self):
+        """
+        Adds a product to tblSaleItems by barcode lookup.
+
+        TODO: Validate
+        - Barcode must not be empty.
+        - Quantity (spnQty) must be > 0.
+        - Product must exist in the database.
+        - StockQty must be >= requested quantity (show lblProductInfo if not).
+
+        TODO: Write SQL query to fetch product details (Name, SalePrice, CategoryName, StockQty)
+        by Barcode from Products.
+
+        TODO: If found, insert a row into tblSaleItems:
+            Barcode | Product | Qty | Unit Price | Price Paid
+        where Price Paid = SalePrice * Qty.
+        Then call self._recalculate_totals().
+        """
+        pass
+
+    def _remove_selected_item(self):
+        """
+        TODO:
+        - Get selected row: row = self.tblSaleItems.currentRow()
+        - If row >= 0: self.tblSaleItems.removeRow(row)
+        - Call self._recalculate_totals()
+        """
+        pass
+
+    def _clear_sale(self):
+        """
+        TODO:
+        - self.tblSaleItems.setRowCount(0)
+        - Clear edBarcode, edCustomerSearch, edVoucher
+        - Reset lblCustomerName, lblLoyalty, lblProductInfo to default text
+        - Reset lblSubtotal, lblDiscountAmt, lblPointsAmt, lblTax, lblTotal to 'Rs 0.00'
+        - Reset lblDiscountInfo, lblPointsValue
+        - spnPointsToRedeem.setValue(0), disable btnApplyPoints
+        """
+        pass
+
+    def _find_customer(self):
+        """
+        TODO: Write SQL query to look up customer and loyalty card details
+        by loyalty card code or contact number.
+        Display information in lblCustomerName and lblLoyalty.
+        Enable spnPointsToRedeem and btnApplyPoints if card is Active.
+        """
+        pass
+
+    def _apply_points(self):
+        """
+        TODO:
+        - Read self.spnPointsToRedeem.value()
+        - TODO: Validate points do not exceed available points shown in lblLoyalty.
+        - Convert points to currency (e.g. 1 point = Rs 1.0 – confirm with instructor)
+        - Update lblPointsValue and call self._recalculate_totals()
+        """
+        pass
+
+    def _apply_voucher(self):
+        """
+        TODO:
+        - Read edVoucher.text().strip()
+        - TODO: Validate voucher code is not empty.
+        - Write SQL query to look up active discount details by VoucherCode.
+        - TODO: Validate subtotal >= MinOrderAmt and (MaxOrderAmt IS NULL or subtotal <= MaxOrderAmt).
+        - Apply discount and call self._recalculate_totals()
+        """
+        pass
+
+    def _recalculate_totals(self):
+        """
+        TODO:
+        Walk tblSaleItems and sum column 4 (Price Paid) for the subtotal.
+        Subtract voucher and points discounts.
+        Add tax (look up CategoryName -> Categories.TaxRate for each item).
+        Update: lblSubtotal, lblDiscountAmt, lblPointsAmt, lblTax, lblTotal
+        """
+        pass
+
+    def _complete_sale(self):
+        """
+        TODO: Validate before saving:
+        - tblSaleItems must have at least one row.
+        - cmbPaymentType must have a selection.
+
+        TODO: Database steps:
+        1.  Write SQL query to insert new order into Orders with Type 'In-Store' and Status 'Completed'.
+        2.  Retrieve the newly generated OrderID (using SCOPE_IDENTITY()).
+        3.  For each row in tblSaleItems:
+                - Write SQL query to insert order item into OrderItems.
+                - Write SQL query to update Products table to deduct purchased quantity from StockQty.
+                - TODO: Validate StockQty does not go negative before the update.
+        4.  Write SQL query to insert payment record into Payments.
+        5.  Write SQL query to insert transaction record into Transactions with Type 'Sale'.
+        6.  If loyalty card is attached:
+                - Write SQL query to update points in LoyaltyCards (add earned or deduct redeemed points).
+                - TODO: Validate redeemed points do not exceed available points.
+        7.  Commit changes and close connection.
+        8.  lblSaleId.setText(str(order_id))
+        9.  QMessageBox.information(...) then call self._clear_sale()
+        """
+        pass
+
+    def _cancel_sale(self):
+        """
+        TODO: QMessageBox.question to confirm, then call self._clear_sale().
+        """
+        pass
+
+
+# ===========================================================================
+# PAGE 1 – Sales History  (sales_history_page.ui)
+# Widgets: dteFrom, dteTo, cmbSaleTypeFilter, cmbPaymentFilter, edSearch,
+#          btnSearch, tblSales,
+#          tblSaleInfoItems, grpSaleInfo,
+#          lblDetStatus, lblDetAddress, lblDetPayment, lblDetTotal,
+#          btnPrintReceipt, btnMarkDelivered, btnMarkPaid, btnRefundSale
+# ===========================================================================
+
+class SalesHistoryPage(SalesHistPageUI, _SalesHistBase):
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setupUi(self)
+        self.dteFrom.setDate(QDate.currentDate().addMonths(-1))
+        self.dteTo.setDate(QDate.currentDate())
+        self._connect_signals()
+
+    def _connect_signals(self):
+        # TODO: Connect btnSearch.clicked                     → self._search_sales
+        # TODO: Connect tblSales.itemSelectionChanged        → self._load_sale_detail
+        # TODO: Connect btnMarkDelivered.clicked             → self._mark_delivered
+        # TODO: Connect btnMarkPaid.clicked                  → self._mark_paid
+        # TODO: Connect btnRefundSale.clicked                → self._open_refund
+        # TODO: Connect btnPrintReceipt.clicked              → self._print_receipt (optional)
+        pass
+
+    def refresh(self):
+        self.populate_sales_table()
+
+    def populate_sales_table(self, from_date=None, to_date=None,
+                              sale_type=None, payment_status=None,
+                              search_text=None):
+        """
+        Fills tblSales from Orders JOIN Payments.
+        Columns: Sale ID | Date | Type | Status | Total | Payment Status
+        """
+        connection = get_connection()
+        cursor = connection.cursor()
+
+        # TODO: Write parameterised SQL query to fetch sales with optional filters
+        #       (date range, sale type, payment status, and order ID search).
+        cursor.execute("SELECT TOP 0 1, 2, 3, 4, 5, 6")  # ← Replace with your query
+        rows = cursor.fetchall()
+        connection.close()
+
+        _fill_table(self.tblSales, rows, stretch_col=1)
+
+    def _search_sales(self):
+        """
+        TODO:
+        Read dteFrom, dteTo, cmbSaleTypeFilter, cmbPaymentFilter, edSearch.
+        Call self.populate_sales_table(...) passing the filter values.
+        """
+        pass
+
+    def _load_sale_detail(self):
+        """
+        TODO:
+        1.  Get selected row: row = self.tblSales.currentRow()
+        2.  Read OrderID from column 0.
+        3.  Write SQL query to fetch purchased items for this OrderID and fill tblSaleInfoItems.
+        4.  Write SQL query to fetch order and payment details for this OrderID and fill detail labels
+            (lblDetStatus, lblDetAddress, lblDetPayment, lblDetTotal).
+        """
+        pass
+
+    def _mark_delivered(self):
+        """
+        TODO:
+        1.  Get selected OrderID from tblSales.
+        2.  TODO: Validate – only orders with Status = 'Shipped' can be marked Delivered.
+        3.  Write SQL query to update Orders status to 'Delivered' for this OrderID.
+        4.  Refresh the table.
+        """
+        pass
+
+    def _mark_paid(self):
+        """
+        TODO:
+        1.  Get selected OrderID from tblSales.
+        2.  TODO: Validate – only orders with PaymentStatus = 'Pending' can be marked Paid.
+        3.  Write SQL query to update Payments status to 'Completed' for this OrderID.
+        4.  Refresh the table.
+        """
+        pass
+
+    def _open_refund(self):
+        """
+        TODO:
+        Read selected OrderID from tblSales and navigate the sidebar
+        (index 2 in pageStack) to the Refunds page, pre-filling edSaleId.
+        Access MainWindow via self.window().refunds_page.edSaleId.setText(...)
+        """
+        pass
+
+    def _print_receipt(self):
+        """TODO (optional): Format and print/export a receipt for the selected sale."""
+        pass
+
+
+# ===========================================================================
+# PAGE 2 – Refunds  (refunds_page.ui)
+# Widgets: edSaleId, btnLookupSale, lblSaleSummary,
+#          tblReturnItems,
+#          lblRefundId, dteRefundDate, lblRefundTotal, btnIssueRefund,
+#          tblRefunds
+# ===========================================================================
+
+class RefundsPage(RefundsPageUI, _RefundsBase):
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setupUi(self)
+        self.dteRefundDate.setDate(QDate.currentDate())
+        self._connect_signals()
+
+    def _connect_signals(self):
+        # TODO: Connect btnLookupSale.clicked  → self._lookup_sale
+        # TODO: Connect btnIssueRefund.clicked → self._issue_refund
+        pass
+
+    def refresh(self):
+        self.populate_refund_history()
+
+    def populate_refund_history(self):
+        """
+        Fills tblRefunds from Transactions (Type='Refund') JOIN Orders JOIN OrderItems.
+        Columns: Refund ID | Date | Sale ID | Product | Return Qty | Amount
+        """
+        connection = get_connection()
+        cursor = connection.cursor()
+
+        # TODO: Write SQL query to fetch refund transactions history
+        #       with product details and quantities.
+        cursor.execute("SELECT TOP 0 1, 2, 3, 4, 5, 6")  # ← Replace with your query
+        rows = cursor.fetchall()
+        connection.close()
+
+        _fill_table(self.tblRefunds, rows, stretch_col=3)
+
+    def _lookup_sale(self):
+        """
+        TODO: Validate
+        - edSaleId must not be empty.
+        - TODO: Validate sale exists in Orders table.
+
+        TODO: Write SQL query to fetch purchased items for this OrderID,
+        including sold quantity, any previously returned quantity, and return period.
+
+        Fill tblReturnItems with columns:
+            Barcode | Product | Sold | Already Returned | Return Qty | Price | Within Period
+        'Within Period' = Yes if (OrderDate + ReturnPeriod days) >= today.
+
+        Update lblSaleSummary with order date and total.
+        """
+        pass
+
+    def _issue_refund(self):
+        """
+        TODO: Validate before saving:
+        - At least one row in tblReturnItems must have Return Qty > 0.
+        - TODO: Validate Return Qty <= (Sold - Already Returned) for each item.
+        - TODO: Validate item is within the return period (Within Period = Yes).
+
+        TODO: Database steps for each item with Return Qty > 0:
+        1.  Write SQL query to insert a refund transaction into Transactions.
+        2.  Write SQL query to update Products table to restore returned stock quantity.
+        3.  Calculate total refund amount and update lblRefundTotal.
+        4.  connection.commit(); connection.close()
+        5.  QMessageBox.information(...)
+        6.  Call self.populate_refund_history() to refresh history.
+        """
+        pass
+
+
+# ===========================================================================
+# PAGE 3 – Products  (products_page.ui)
+# Widgets: edSearch, cmbCategoryFilter, chkLowStock, tblProducts,
+#          edBarcode, edName, cmbCategory, pteDescription,
+#          lblImagePreview, btnBrowseImage,
+#          dspCostPrice, dspSalePrice, spnStockQty, spnPreorderAmt, spnWarranty,
+#          lblMargin, btnNew, btnDelete, btnSave
+# ===========================================================================
+
+class ProductsPage(ProductsPageUI, _ProductsBase):
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setupUi(self)
+        self._image_path = None
+        self._connect_signals()
+
+    def _connect_signals(self):
+        # TODO: Connect edSearch.textChanged               → self.populate_products_table (filtered)
+        # TODO: Connect cmbCategoryFilter.currentIndexChanged → same
+        # TODO: Connect chkLowStock.toggled               → same
+        # TODO: Connect tblProducts.itemSelectionChanged  → self._load_product_form
+        # TODO: Connect btnNew.clicked                    → self._new_product
+        # TODO: Connect btnDelete.clicked                 → self._delete_product
+        # TODO: Connect btnSave.clicked                   → self._save_product
+        # TODO: Connect btnBrowseImage.clicked            → self._browse_image
+        # TODO: Connect dspCostPrice/dspSalePrice valueChanged → update lblMargin live
+        pass
+
+    def refresh(self):
+        self.populate_categories_combo()
+        self.populate_products_table()
+        # TODO: Call self._apply_role_permissions() to enable/disable editing based on user role:
+        #       self._apply_role_permissions()
+
+    def _apply_role_permissions(self):
+        """
+        Enforces role-based permissions on the product details panel:
+        - Manager: Can edit all details (name, category, cost, sale price, stock, reorder level, warranty, image),
+          and click New, Delete, and Save.
+        - Cashier / Stocker: View-only. Can click and inspect products, but cannot edit fields or save changes.
+
+        TODO:
+        1. Get the current user's role:
+               role = getattr(self.window(), "_employee", {}).get("role", "")
+               is_manager = (role == "Manager")
+        2. Set input field editability based on is_manager:
+               self.edBarcode.setReadOnly(True)  # Barcode is always read-only when viewing
+               self.edName.setReadOnly(not is_manager)
+               self.cmbCategory.setEnabled(is_manager)
+               self.pteDescription.setReadOnly(not is_manager)
+               self.btnBrowseImage.setEnabled(is_manager)
+               self.dspCostPrice.setReadOnly(not is_manager)
+               self.dspSalePrice.setReadOnly(not is_manager)
+               self.spnStockQty.setReadOnly(not is_manager)
+               self.spnPreorderAmt.setReadOnly(not is_manager)
+               self.spnWarranty.setReadOnly(not is_manager)
+        3. Enable or disable management action buttons:
+               self.btnNew.setEnabled(is_manager)
+               self.btnDelete.setEnabled(is_manager)
+               self.btnSave.setEnabled(is_manager)
+        """
+        pass
+
+    def populate_categories_combo(self):
+        """Loads Categories into cmbCategoryFilter and cmbCategory (form)."""
+        connection = get_connection()
+        cursor = connection.cursor()
+        cursor.execute("SELECT CategoryName FROM Categories ORDER BY CategoryName")
+        rows = cursor.fetchall()
+        connection.close()
+
+        self.cmbCategoryFilter.clear()
+        self.cmbCategoryFilter.addItem("All categories")
+        self.cmbCategory.clear()
+        for row in rows:
+            self.cmbCategoryFilter.addItem(row[0])
+            self.cmbCategory.addItem(row[0])
+
+    def populate_products_table(self, search="", category="", low_stock=False):
+        """
+        Fills tblProducts from Products.
+        Columns: Barcode | Name | Category | Cost | Sale Price | Stock | Reorder Lvl | Warranty
+        """
+        connection = get_connection()
+        cursor = connection.cursor()
+
+                # TODO: Write parameterised SQL query to fetch products with optional filters
+        #       (search by barcode or name, category filter, low stock filter).
+        #       Pass the corresponding parameters tuple to cursor.execute(query, params).
+        cursor.execute("SELECT TOP 0 1, 2, 3, 4, 5, 6, 7, 8")  # ← Replace with your query
+        rows = cursor.fetchall()
+        connection.close()
+
+        _fill_table(self.tblProducts, rows, stretch_col=1)
+
+    def _load_product_form(self):
+        """
+        TODO:
+        1. Read Barcode from tblProducts column 0.
+        2. Write SQL query to fetch full product details by Barcode.
+        3. Populate detail panel widgets:
+               edBarcode, edName, cmbCategory, pteDescription,
+               dspCostPrice, dspSalePrice, spnStockQty, spnPreorderAmt, spnWarranty.
+        4. Show image thumbnail in lblImagePreview if Image path exists.
+        5. Update lblMargin to show (SalePrice - CostPrice) / CostPrice * 100 %.
+        6. TODO: Call self._apply_role_permissions() so inputs remain disabled for Cashier/Stocker
+           and enabled for Manager.
+        """
+        pass
+
+    def _new_product(self):
+        """
+        TODO:
+        1. TODO: Validate permission – only Manager can create products:
+               if getattr(self.window(), "_employee", {}).get("role") != "Manager":
+                   QMessageBox.warning(self, "Access Denied", "Only managers can add new products.")
+                   return
+        2. Clear all form fields.
+        3. edBarcode.setReadOnly(False) so the manager can enter a new unique barcode.
+        4. Ensure other fields are editable (self._apply_role_permissions()).
+        """
+        pass
+
+    def _delete_product(self):
+        """
+        TODO:
+        1. TODO: Validate permission – only Manager can delete products:
+               if getattr(self.window(), "_employee", {}).get("role") != "Manager":
+                   QMessageBox.warning(self, "Access Denied", "Only managers can delete products.")
+                   return
+        2. Validate – edBarcode must not be empty.
+        3. QMessageBox.question to confirm deletion.
+        4. Write SQL query with parameters to delete product by Barcode.
+        5. Refresh table.
+        """
+        pass
+
+    def _save_product(self):
+        """
+        TODO:
+        1. TODO: Validate permission – only Manager can save/edit products:
+               if getattr(self.window(), "_employee", {}).get("role") != "Manager":
+                   QMessageBox.warning(self, "Access Denied", "Only managers can modify product details.")
+                   return
+
+        2. Validate before saving:
+           - Barcode, Name, Category must not be empty.
+           - TODO: Validate CostPrice >= 0 (was a CHECK constraint).
+           - TODO: Validate SalePrice >= 0 (was a CHECK constraint).
+           - TODO: Validate StockQty >= 0 (was a CHECK constraint).
+           - TODO: Validate PreorderAmt >= 0 (was a CHECK constraint).
+           - TODO: Validate WarrantyPeriod >= 0 (was a CHECK constraint).
+
+        3. Database query:
+           - If Barcode already exists in DB → write SQL query with parameters to UPDATE product details.
+           - Else → write SQL query with parameters to INSERT new product.
+
+        4. Refresh table.
+        """
+        pass
+
+    def _browse_image(self):
+        """
+        TODO:
+        from PyQt6.QtWidgets import QFileDialog
+        path, _ = QFileDialog.getOpenFileName(self, "Select Image", "", "Images (*.png *.jpg *.jpeg)")
+        if path:
+            self._image_path = path
+            from PyQt6.QtGui import QPixmap
+            self.lblImagePreview.setPixmap(QPixmap(path).scaled(100, 100, Qt.AspectRatioMode.KeepAspectRatio))
+        """
+        pass
+
+
+# ===========================================================================
+# PAGE 4 – Categories & Discounts  (categories_discounts_page.ui)
+# Widgets (Categories tab): tblCategories, edCategoryName, spnReturnPeriod,
+#          dspTaxRate, spnBuyLimit, btnCatNew, btnCatDelete, btnCatSave
+# Widgets (Discounts tab):  tblDiscounts, edDiscountName, edVoucherCode,
+#          dteStart, dteEnd, dspDiscountPct, dspMinOrder, dspMaxOrder,
+#          lstCategories, btnDiscNew, btnDiscDelete, btnDiscSave
+# ===========================================================================
+
+class CatalogRulesPage(CatalogRulesPageUI, _CatalogBase):
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setupUi(self)
+        self._current_discount_id = None
+        self._connect_signals()
+
+    def _connect_signals(self):
+        # Categories tab
+        # TODO: Connect tblCategories.itemSelectionChanged → self._load_category_form
+        # TODO: Connect btnCatNew.clicked                  → self._new_category
+        # TODO: Connect btnCatDelete.clicked               → self._delete_category
+        # TODO: Connect btnCatSave.clicked                 → self._save_category
+        # Discounts tab
+        # TODO: Connect tblDiscounts.itemSelectionChanged  → self._load_discount_form
+        # TODO: Connect btnDiscNew.clicked                 → self._new_discount
+        # TODO: Connect btnDiscDelete.clicked              → self._delete_discount
+        # TODO: Connect btnDiscSave.clicked                → self._save_discount
+        pass
+
+    def refresh(self):
+        self.populate_categories_table()
+        self.populate_discounts_table()
+
+    def populate_categories_table(self):
+        """
+        Fills tblCategories from Categories.
+        Columns: Category | Return Period (days) | Tax Rate (%) | Buy Limit
+        """
+        connection = get_connection()
+        cursor = connection.cursor()
+
+        # TODO: Write SQL query to fetch all categories.
+        cursor.execute("SELECT TOP 0 1, 2, 3, 4")  # ← Replace with your query
+        rows = cursor.fetchall()
+        connection.close()
+
+        _fill_table(self.tblCategories, rows, stretch_col=0)
+
+    def populate_discounts_table(self):
+        """
+        Fills tblDiscounts from Discounts.
+        Columns: ID | Name | Voucher | % | Start | End | Min Order | Max Order
+        """
+        connection = get_connection()
+        cursor = connection.cursor()
+
+        # TODO: Write SQL query to fetch all discounts.
+        cursor.execute("SELECT TOP 0 1, 2, 3, 4, 5, 6, 7, 8")  # ← Replace with your query
+        rows = cursor.fetchall()
+        connection.close()
+
+        _fill_table(self.tblDiscounts, rows, stretch_col=1)
+
+    def _load_category_form(self):
+        """
+        TODO:
+        Read CategoryName from tblCategories column 0.
+        Fill: edCategoryName, spnReturnPeriod, dspTaxRate, spnBuyLimit.
+        """
+        pass
+
+    def _new_category(self):
+        """TODO: Clear category form fields. edCategoryName.setReadOnly(False)."""
+        pass
+
+    def _delete_category(self):
+        """
+        TODO: Validate – edCategoryName must not be empty.
+        Write SQL query to delete the category by CategoryName.
+        Refresh table.
+        """
+        pass
+
+    def _save_category(self):
+        """
+        TODO: Validate before saving:
+        - CategoryName must not be empty.
+        - TODO: Validate ReturnPeriod >= 0 (was a CHECK constraint).
+        - TODO: Validate TaxRate between 0 and 100 (was a CHECK constraint).
+        - TODO: Validate BuyLimit > 0 if provided, or leave NULL (was a CHECK constraint).
+
+        If CategoryName already exists → write SQL query to UPDATE category.
+        Else → write SQL query to INSERT new category.
+        Refresh table.
+        """
+        pass
+
+    def _load_discount_form(self):
+        """
+        TODO:
+        Read DiscountID from tblDiscounts column 0. Store in self._current_discount_id.
+        Fill: edDiscountName, edVoucherCode, dteStart, dteEnd,
+              dspDiscountPct, dspMinOrder, dspMaxOrder.
+        Write SQL query to fetch categories linked to this DiscountID in CategoryDiscounts to tick items in lstCategories.
+        """
+        pass
+
+    def _new_discount(self):
+        """TODO: Clear discount form fields. self._current_discount_id = None."""
+        pass
+
+    def _delete_discount(self):
+        """
+        TODO:
+        Write SQL query to delete the discount by DiscountID (self._current_discount_id).
+        Refresh table.
+        """
+        pass
+
+    def _save_discount(self):
+        """
+        TODO: Validate before saving:
+        - Name must not be empty.
+        - TODO: Validate EndDate >= StartDate (was a CHECK constraint).
+        - TODO: Validate DiscountPercentage > 0 and <= 100 (was a CHECK constraint).
+        - TODO: Validate MinOrderAmt >= 0 (was a CHECK constraint).
+        - TODO: Validate MaxOrderAmt >= MinOrderAmt if provided (was a CHECK constraint).
+        - Voucher code must be unique if provided (query DB to check).
+
+        If self._current_discount_id is None → write SQL query to INSERT new discount.
+        Else → write SQL query to UPDATE existing discount.
+
+        Sync CategoryDiscounts:
+            - Write SQL query to delete existing category associations for this discount.
+            - For each checked item in lstCategories, write SQL query to insert association.
+        Refresh table.
+        """
+        pass
+
+
+# ===========================================================================
+# PAGE 5 – Customers  (customers_page.ui)
+# Widgets: edSearch, cmbCustomerFilter, btnSearch, tblCustomers,
+#          lblCustomerId, edFirstName, edLastName, edContact, lblRegDate,
+#          grpOnline (checkable): edEmail, edPassword,
+#          grpLoyalty (checkable): lblCardCode, lblIssueDate, dteExpiry,
+#                                  lblPoints, lblCardStatus,
+#          btnNew, btnDelete, btnSave
+# ===========================================================================
+
+class CustomersPage(CustomersPageUI, _CustomersBase):
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setupUi(self)
+        self._connect_signals()
+
+    def _connect_signals(self):
+        # TODO: Connect btnSearch.clicked                       → self.populate_customers_table (filtered)
+        # TODO: Connect tblCustomers.itemSelectionChanged      → self._load_customer_form
+        # TODO: Connect btnNew.clicked                         → self._new_customer
+        # TODO: Connect btnDelete.clicked                      → self._delete_customer
+        # TODO: Connect btnSave.clicked                        → self._save_customer
+        pass
+
+    def refresh(self):
+        self.populate_customers_table()
+
+    def populate_customers_table(self, search="", customer_filter="All customers"):
+        """
+        Fills tblCustomers from Customers LEFT JOIN LoyaltyCards.
+        Columns: ID | Name | Contact | Email | Registered | Card | Points
+        """
+        connection = get_connection()
+        cursor = connection.cursor()
+
+        # TODO: Write parameterised SQL query to fetch customers and loyalty card details
+        #       with optional search and account type filters.
+        cursor.execute("SELECT TOP 0 1, 2, 3, 4, 5, 6, 7")  # ← Replace with your query
+        rows = cursor.fetchall()
+        connection.close()
+
+        _fill_table(self.tblCustomers, rows, stretch_col=1)
+
+    def _load_customer_form(self):
+        """
+        TODO:
+        Read CustomerID from tblCustomers column 0.
+        Fill: lblCustomerId, edFirstName, edLastName, edContact, lblRegDate.
+        Write SQL query to fetch CustomerEmail from Customers and fill edEmail.
+        Write SQL query to fetch LoyaltyCards details for CustomerID and fill card fields.
+        """
+        pass
+
+    def _new_customer(self):
+        """TODO: Clear all customer form fields. Uncheck grpOnline and grpLoyalty."""
+        pass
+
+    def _delete_customer(self):
+        """
+        TODO: Validate – lblCustomerId must show a real ID (not '(auto)').
+        QMessageBox.question to confirm.
+        Write SQL query to delete customer by CustomerID.
+        (LoyaltyCards cascade-delete automatically per the schema.)
+        Refresh table.
+        """
+        pass
+
+    def _save_customer(self):
+        """
+        TODO: Validate before saving:
+        - FirstName and LastName must not be empty.
+        - TODO: Validate email format if grpOnline is checked (must contain @ and .).
+        - TODO: Validate password is not blank when creating a new online account.
+        - TODO: Validate ExpiryDate > today when issuing a new loyalty card.
+
+        If lblCustomerId shows '(auto)' →
+            Write SQL query to INSERT new customer (hash password with hash_password).
+        Else →
+            Write SQL query to UPDATE customer information
+            (update PasswordHash only if new password was provided).
+
+        If grpLoyalty.isChecked() and customer has no card yet:
+            Write SQL query to INSERT new loyalty card record.
+        Refresh table.
+        """
+        pass
+
+
+# ===========================================================================
+# PAGE 6 – Suppliers & Restock  (suppliers_restock_page.ui)
+# Widgets (Restock tab): tblLowStock, tblOrders, grpOrder,
+#          lblOrderProduct, lblOrderStock, lblOrderReorder,
+#          cmbSupplier, spnOrderQty, dspOrderTotal, dtePlaceDate, btnPlaceOrder
+# Widgets (Suppliers tab): tblSuppliers, grpSupplier,
+#          lblSupplierId, edSupplierName, edSupplierEmail, edSupplierContact,
+#          btnSupNew, btnSupDelete, btnSupSave
+# ===========================================================================
+
+class SuppliersPage(SuppliersPageUI, _SuppliersBase):
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setupUi(self)
+        self._selected_barcode = None
+        self._selected_order_id = None
+        self._connect_signals()
+
+    def _connect_signals(self):
+        # Restock tab
+        # TODO: Connect tblLowStock.itemSelectionChanged    → self._select_low_stock_product
+        # TODO: Connect tblOrders.itemSelectionChanged       → self._load_order_form
+        # TODO: Connect btnPlaceOrder.clicked                → self._place_order
+        # Suppliers tab
+        # TODO: Connect tblSuppliers.itemSelectionChanged    → self._load_supplier_form
+        # TODO: Connect btnSupNew.clicked                    → self._new_supplier
+        # TODO: Connect btnSupDelete.clicked                 → self._delete_supplier
+        # TODO: Connect btnSupSave.clicked                   → self._save_supplier
+        pass
+
+    def refresh(self):
+        self.populate_low_stock_table()
+        self.populate_orders_table()
+        self.populate_suppliers_table()
+
+    def populate_low_stock_table(self):
+        """
+        Fills tblLowStock with products at or below their reorder level.
+        Columns: Barcode | Name | Category | Stock | Reorder Level
+        """
+        connection = get_connection()
+        cursor = connection.cursor()
+
+        # TODO: Write SQL query to fetch low stock products (where StockQty <= PreorderAmt).
+        cursor.execute("SELECT TOP 0 1, 2, 3, 4, 5")  # ← Replace with your query
+        rows = cursor.fetchall()
+        connection.close()
+
+        _fill_table(self.tblLowStock, rows, stretch_col=1)
+
+    def populate_orders_table(self):
+        """
+        Fills tblOrders from ResupplyOrders JOIN Products JOIN Suppliers.
+        Columns: Order ID | Product | Supplier | Qty | Total | Date
+        """
+        connection = get_connection()
+        cursor = connection.cursor()
+
+        # TODO: Write SQL query to fetch resupply orders with product and supplier details.
+        cursor.execute("SELECT TOP 0 1, 2, 3, 4, 5, 6")  # ← Replace with your query
+        rows = cursor.fetchall()
+        connection.close()
+
+        _fill_table(self.tblOrders, rows, stretch_col=1)
+
+    def populate_suppliers_table(self):
+        """
+        Fills tblSuppliers from Suppliers.
+        Columns: ID | Name | Email | Contact
+        """
+        connection = get_connection()
+        cursor = connection.cursor()
+
+        # TODO: Write SQL query to fetch all suppliers.
+        cursor.execute("SELECT TOP 0 1, 2, 3, 4")  # ← Replace with your query
+        rows = cursor.fetchall()
+        connection.close()
+
+        _fill_table(self.tblSuppliers, rows, stretch_col=1)
+
+    def _load_order_form(self):
+        """
+        TODO:
+        Read RestockOrderID from tblOrders column 0.
+        Write SQL query to fetch product details for this order.
+        Fill: lblOrderProduct, lblOrderStock, lblOrderReorder.
+        Write SQL query to populate cmbSupplier from Suppliers table.
+        Set spnOrderQty, dspOrderTotal, dtePlaceDate from existing row values.
+        """
+        pass
+
+    def _select_low_stock_product(self):
+        """
+        TODO:
+        1. Get selected row index: row = self.tblLowStock.currentRow()
+        2. Read Barcode from col 0 and product Name from col 1.
+        3. Store Barcode in self._selected_barcode and reset self._selected_order_id = None.
+        4. Populate:
+               self.lblOrderProduct.setText(Name)
+               self.lblOrderStock.setText(Current Stock from col 3)
+               self.lblOrderReorder.setText(Reorder Level from col 4)
+        5. Write SQL query to populate cmbSupplier from Suppliers table.
+        6. Set default spnOrderQty and dtePlaceDate to today.
+        """
+        pass
+
+    def _place_order(self):
+        """
+        Places a restock order and increments product stock in inventory.
+
+        TODO:
+        1. Validate inputs before proceeding:
+           - Ensure a product is selected (self._selected_barcode must not be None).
+           - Ensure cmbSupplier has a supplier selected.
+           - TODO: Validate Qty > 0 (spnOrderQty.value()).
+           - TODO: Validate TotalAmount >= 0 (dspOrderTotal.value()).
+
+        2. Open database connection: connection = get_connection()
+
+        3. Record the restock order:
+           - If self._selected_order_id is None:
+                 Write SQL query with parameters to INSERT a new order into ResupplyOrders:
+                 (Barcode, SupplierID, Qty, PlaceDate, TotalAmount)
+           - Else:
+                 Write SQL query with parameters to UPDATE the existing ResupplyOrders row.
+
+        4. INCREMENT PRODUCT STOCK (Automatic inventory restock):
+           - Write SQL query with parameters to UPDATE Products table:
+                 Increase StockQty by ordered quantity (StockQty = StockQty + ?)
+                 for the product matching Barcode = self._selected_barcode.
+
+        5. Commit transaction and close connection:
+           - connection.commit()
+           - connection.close()
+
+        6. Provide feedback and refresh tables:
+           - QMessageBox.information(self, "Order Placed",
+                 f"Restock order placed successfully! Stock has been incremented by {spnOrderQty.value()}.")
+           - Call self.populate_low_stock_table() to refresh low stock items.
+           - Call self.populate_orders_table() to show the new restock order.
+        """
+        pass
+
+    def _load_supplier_form(self):
+        """
+        TODO:
+        Read SupplierID from tblSuppliers column 0. Store in lblSupplierId.
+        Fill: edSupplierName, edSupplierEmail, edSupplierContact.
+        """
+        pass
+
+    def _new_supplier(self):
+        """TODO: Clear supplier form fields. lblSupplierId.setText('(auto)')."""
+        pass
+
+    def _delete_supplier(self):
+        """
+        TODO:
+        Write SQL query to delete supplier by SupplierID.
+        Refresh suppliers table.
+        """
+        pass
+
+    def _save_supplier(self):
+        """
+        TODO: Validate before saving:
+        - Name must not be empty.
+        - TODO: Validate Email format (must contain @ and .) – was a CHECK constraint.
+        - Supplier email must be unique (query DB to check).
+
+        If lblSupplierId shows '(auto)' →
+            Write SQL query to INSERT new supplier.
+        Else →
+            Write SQL query to UPDATE existing supplier.
+        Refresh table.
+        """
+        pass
+
+
+# ===========================================================================
+# PAGE 7 – Employees  (employees_page.ui)
+# Widgets: edSearch, cmbRoleFilter, tblEmployees,
+#          lblEmployeeId, edName, edCnic, edEmail, edPhone,
+#          dteJoinDate, cmbRole, dspSalary,
+#          edPassword, lstCategoryAccess,
+#          lblProfilePicture, btnBrowsePicture,
+#          btnNew, btnDelete, btnSave
+# ===========================================================================
+
+class EmployeesPage(EmployeesPageUI, _EmployeesBase):
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setupUi(self)
+        self._picture_path = None
+        self._connect_signals()
+
+    def _connect_signals(self):
+        # TODO: Connect edSearch.textChanged               → self.populate_employees_table (filtered)
+        # TODO: Connect cmbRoleFilter.currentIndexChanged  → same
+        # TODO: Connect tblEmployees.itemSelectionChanged  → self._load_employee_form
+        # TODO: Connect btnNew.clicked                     → self._new_employee
+        # TODO: Connect btnDelete.clicked                  → self._delete_employee
+        # TODO: Connect btnSave.clicked                    → self._save_employee
+        # TODO: Connect btnBrowsePicture.clicked           → self._browse_picture
+        pass
+
+    def refresh(self):
+        self.populate_employees_table()
+        self._load_category_access_list()
+
+    def populate_employees_table(self, search="", role_filter="All roles"):
+        """
+        Fills tblEmployees from Employees.
+        Columns: ID | Name | Role | Email | Phone | Joined
+        """
+        connection = get_connection()
+        cursor = connection.cursor()
+
+        # TODO: Write parameterised SQL query to fetch employees with optional filters
+        #       (search by name/CNIC, and role filter).
+        cursor.execute("SELECT TOP 0 1, 2, 3, 4, 5, 6")  # ← Replace with your query
+        rows = cursor.fetchall()
+        connection.close()
+
+        _fill_table(self.tblEmployees, rows, stretch_col=1)
+
+    def _load_category_access_list(self):
+        """
+        Populates lstCategoryAccess with all Categories (checkable items).
+        Called on refresh; checked items are updated per employee in _load_employee_form.
+        """
+        connection = get_connection()
+        cursor = connection.cursor()
+        cursor.execute("SELECT CategoryName FROM Categories ORDER BY CategoryName")
+        categories = [row[0] for row in cursor.fetchall()]
+        connection.close()
+
+        self.lstCategoryAccess.clear()
+        for cat in categories:
+            item = QListWidgetItem(cat)
+            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            item.setCheckState(Qt.CheckState.Unchecked)
+            self.lstCategoryAccess.addItem(item)
+
+    def _load_employee_form(self):
+        """
+        TODO:
+        Read EmployeeID from tblEmployees column 0.
+        Write SQL query to fetch employee details by EmployeeID.
+        Fill: lblEmployeeId, edName, edCnic, edEmail, edPhone,
+              dteJoinDate, cmbRole, dspSalary.
+        Show thumbnail in lblProfilePicture if ProfilePicture path exists.
+        Leave edPassword blank (password should only be changed if user types a new one).
+
+        Write SQL query to fetch granted categories for EmployeeID from AccessCategory.
+        For each item in lstCategoryAccess, check it if the category is in the granted set.
+        """
+        pass
+
+    def _new_employee(self):
+        """TODO: Clear all employee form fields. Uncheck all items in lstCategoryAccess."""
+        pass
+
+    def _delete_employee(self):
+        """
+        TODO: Validate – lblEmployeeId must show a real ID.
+        QMessageBox.question to confirm.
+        Write SQL query to delete employee by EmployeeID.
+        Refresh table.
+        """
+        pass
+
+    def _save_employee(self):
+        """
+        TODO: Validate before saving:
+        - Name, CNIC, Email, Role must not be empty.
+        - TODO: Validate CNIC format: must match #####-#######-# (was a CHECK constraint).
+              import re; re.fullmatch(r'\\d{5}-\\d{7}-\\d', cnic)
+        - TODO: Validate Email format – must contain @ and . (was a CHECK constraint).
+        - TODO: Validate Salary >= 0 (was a CHECK constraint).
+        - TODO: Validate Role is one of: 'Cashier', 'Stocker', 'Manager' (was a CHECK constraint).
+        - CNIC and Email must be unique (query DB to check before INSERT).
+
+        Password handling with bcrypt:
+        - If lblEmployeeId shows '(auto)' → edPassword must not be empty.
+              initial_hash = hash_password(edPassword.text())
+        - If editing → only update PasswordHash if edPassword.text() is not empty.
+              updated_hash = hash_password(edPassword.text())
+
+        If lblEmployeeId shows '(auto)' →
+            Write SQL query to INSERT new employee with hashed password.
+            Retrieve newly generated EmployeeID using SCOPE_IDENTITY().
+        Else →
+            Write SQL query to UPDATE employee record
+            (update PasswordHash only if a new password was provided).
+
+        Sync AccessCategory:
+            - Write SQL query to delete existing category access entries for this employee.
+            - For each checked item in lstCategoryAccess, write SQL query to insert access entry.
+
+        Commit and refresh table.
+        """
+        pass
+
+    def _browse_picture(self):
+        """
+        TODO:
+        from PyQt6.QtWidgets import QFileDialog
+        path, _ = QFileDialog.getOpenFileName(self, "Select Picture", "", "Images (*.png *.jpg *.jpeg)")
+        if path:
+            self._picture_path = path
+            from PyQt6.QtGui import QPixmap
+            self.lblProfilePicture.setPixmap(QPixmap(path).scaled(100, 100, Qt.AspectRatioMode.KeepAspectRatio))
+        """
+        pass
+
+
+# ===========================================================================
+# MAIN WINDOW  (main_window.ui)
+# Widgets: lblAppTitle, navList, lblCurrentUser, btnLogout, pageStack
+# ===========================================================================
+
+class MainWindow(MainWindowUI, _MainBase):
+    """
+    Application shell. Embeds all 8 page widgets into pageStack and enforces
+    role-based access so each employee type can only reach their allowed pages.
+
+    Access matrix
+    ─────────────
+    Index │ Page                  │ Cashier │ Stocker │ Manager
+    ──────┼───────────────────────┼─────────┼─────────┼────────
+      0   │ New Sale              │   ✓     │         │   ✓
+      1   │ Sales History         │   ✓     │         │   ✓
+      2   │ Refunds               │         │         │   ✓
+      3   │ Products              │ ✓ (View)│ ✓ (View)│ ✓ (Edit)
+      4   │ Categories & Discounts│         │         │   ✓
+      5   │ Customers             │   ✓     │         │   ✓
+      6   │ Suppliers & Restock   │         │   ✓     │   ✓
+      7   │ Employees             │         │         │   ✓
+    """
+
+    _PAGE_CLASSES = [
+        SalePage,           # 0 – New Sale
+        SalesHistoryPage,   # 1 – Sales History
+        RefundsPage,        # 2 – Refunds
+        ProductsPage,       # 3 – Products
+        CatalogRulesPage,   # 4 – Categories & Discounts
+        CustomersPage,      # 5 – Customers
+        SuppliersPage,      # 6 – Suppliers & Restock
+        EmployeesPage,      # 7 – Employees
+    ]
+
+    # Pages each role is ALLOWED to access (by page index above).
+    # Manager gets everything; Cashier handles sales/customers;
+    # Stocker handles inventory and supply chain.
+    # Pages each role is ALLOWED to access (by page index above).
+    # Manager: Full access to all 8 pages.
+    # Cashier: New Sale, Sales History, Products (View-only), Customers.
+    # Stocker: Products (View-only), Suppliers & Restock.
+    _ROLE_ACCESS: dict[str, set[int]] = {
+        "Cashier": {0, 1, 3, 5},
+        "Stocker": {3, 6},
+        "Manager": {0, 1, 2, 3, 4, 5, 6, 7},
+    }
+
+    def __init__(self, employee=None):
+        super().__init__()
+        self.setupUi(self)
+        self._employee = employee or {}
+        self._pages: list[QWidget] = []
+        self._populate_page_stack()
+        self._update_user_label()
+        # TODO: Call self._apply_role_access() here after implementing it.
+        #       self._apply_role_access()
+        self.navList.currentRowChanged.connect(self._on_page_changed)
+        self.btnLogout.clicked.connect(self._handle_logout)
+        self.navList.setCurrentRow(0)
+
+    def _populate_page_stack(self):
+        for PageClass in self._PAGE_CLASSES:
+            page = PageClass(parent=self)
+            self._pages.append(page)
+            self.pageStack.addWidget(page)
+
+    def _update_user_label(self):
+        name = (self._employee.get("name") or
+                self._employee.get("email") or "-")
+        role = self._employee.get("role", "")
+        label = f"Signed in as: {name}"
+        if role:
+            label += f"  [{role}]"
+        self.lblCurrentUser.setText(label)
+
+    def _apply_role_access(self):
+        """
+        Hides nav items and disables pages the current employee's role
+        cannot access.  Call this once after login (see __init__ TODO above).
+
+        TODO: Implement this method.
+        
+        STEPS:
+        1.  Read the employee's role:
+                role = self._employee.get("role", "")
+        2.  Look up allowed page indices:
+                allowed = self._ROLE_ACCESS.get(role, set())
+                # If the role is unrecognised, deny everything and show an error.
+                if not allowed:
+                    QMessageBox.critical(self, "Access Denied",
+                        f"Unrecognised role '{role}'. Contact your manager.")
+                    QApplication.quit()
+                    return
+        3.  For each nav item / page index i in range(self.navList.count()):
+                item = self.navList.item(i)
+                if i in allowed:
+                    item.setHidden(False)
+                    item.setFlags(item.flags() | Qt.ItemFlag.ItemIsEnabled)
+                else:
+                    item.setHidden(True)           # hides row from sidebar
+                    item.setFlags(Qt.ItemFlag.NoItemFlags)  # makes it unselectable
+        4.  Navigate to the first allowed page:
+                first_allowed = min(allowed)
+                self.navList.setCurrentRow(first_allowed)
+
+        NOTE:
+        - Hiding nav items prevents navigation but does NOT stop a determined
+          user from calling page methods directly via the Python console.
+          For a production system, also check the role inside each sensitive
+          action method (e.g. _save_employee, _issue_refund) before executing.
+        - The Employees page (index 7) should always be Manager-only because
+          it exposes password hashes and salary data.
+        - The Refunds page (index 2) should be Manager-only to prevent
+          fraudulent refunds by cashiers.
+        """
+        pass
+
+    def _on_page_changed(self, index: int):
+        # TODO: Add a role check here so a user cannot navigate to a hidden
+        #       page by clicking a nav item that is somehow still reachable.
+        #
+        #   role    = self._employee.get("role", "")
+        #   allowed = self._ROLE_ACCESS.get(role, set())
+        #   if index not in allowed:
+        #       QMessageBox.warning(self, "Access Denied",
+        #           "You do not have permission to access this page.")
+        #       # Return to the first allowed page instead.
+        #       self.navList.setCurrentRow(min(allowed))
+        #       return
+        self.pageStack.setCurrentIndex(index)
+        page = self._pages[index]
+        if hasattr(page, "refresh"):
+            page.refresh()
+
+    def _handle_logout(self):
+        self.hide()
+        dlg = LoginDialog()
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            self._employee = dlg.current_employee or {}
+            self._update_user_label()
+            # TODO: Re-apply role access after the new employee logs in:
+            #       self._apply_role_access()
+            self.show()
+        else:
+            QApplication.quit()
+
+    # Convenience accessors
+    @property
+    def sale_page(self)          -> SalePage:          return self._pages[0]
+    @property
+    def sales_history_page(self) -> SalesHistoryPage:  return self._pages[1]
+    @property
+    def refunds_page(self)       -> RefundsPage:        return self._pages[2]
+    @property
+    def products_page(self)      -> ProductsPage:       return self._pages[3]
+    @property
+    def catalog_rules_page(self) -> CatalogRulesPage:   return self._pages[4]
+    @property
+    def customers_page(self)     -> CustomersPage:      return self._pages[5]
+    @property
+    def suppliers_page(self)     -> SuppliersPage:      return self._pages[6]
+    @property
+    def employees_page(self)     -> EmployeesPage:      return self._pages[7]
+
+
+# ===========================================================================
+# ENTRY POINT
+# ===========================================================================
+
+def main():
+    app = QApplication(sys.argv)
+    app.setStyle("Windows")
+    app.setStyleSheet("")
+
+    login = LoginDialog()
+    if login.exec() != QDialog.DialogCode.Accepted:
+        sys.exit(0)
+
+    window = MainWindow(employee=login.current_employee)
+    window.show()
+    sys.exit(app.exec())
+
+
+if __name__ == "__main__":
+    main()
