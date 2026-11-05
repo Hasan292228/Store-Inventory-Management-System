@@ -120,7 +120,6 @@ CREATE TABLE LoyaltyCards (
     IssueDate    DATE         NOT NULL DEFAULT (CAST(GETDATE() AS DATE)),
     ExpiryDate   DATE         NOT NULL,
     Points       INT          NOT NULL DEFAULT 0,
-    CardStatus   AS (CASE WHEN ExpiryDate < CAST(GETDATE() AS DATE) THEN 'Expired' ELSE 'Active' END),
     CONSTRAINT PK_LoyaltyCards PRIMARY KEY (CardCode),
     CONSTRAINT FK_LoyaltyCards_Customers FOREIGN KEY (CustomerID)
         REFERENCES Customers (CustomerID)
