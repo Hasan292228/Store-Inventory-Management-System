@@ -161,8 +161,8 @@ CREATE TABLE Transactions (
     OrderID          INT               NOT NULL,
     TransactionDate  DATETIME2(0)      NOT NULL DEFAULT (SYSDATETIME()),
     Type             NVARCHAR(20)      NOT NULL,
+    Amount           DECIMAL(12,2)     NOT NULL DEFAULT 0,
     CONSTRAINT PK_Transactions PRIMARY KEY (TransactionID),
-    CONSTRAINT UQ_Transactions_OrderID UNIQUE (OrderID),
     CONSTRAINT FK_Transactions_Orders FOREIGN KEY (OrderID)
         REFERENCES Orders (OrderID)
         ON DELETE NO ACTION

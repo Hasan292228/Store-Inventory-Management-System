@@ -455,7 +455,7 @@ class StorefrontWindow(StorefrontWindowUI, _StorefrontBase):
            - OrderItems: Insert each cart item (OrderID, Barcode, Quantity, PricePaid).
            - Payments: OrderID, Amount = final total, Type = cmbPaymentType ('Card', 'Bank transfer', 'Cash on delivery'),
              Status = 'Pending' if payment type is 'Cash on delivery', otherwise 'Completed' (Paid).
-           - Transactions: OrderID, TransactionDate = SYSDATETIME(), Type = 'Sale'.
+           - Transactions: OrderID, TransactionDate = SYSDATETIME(), Type = 'Sale', Amount = final total.
 
         4. Update:
            - Products: Decrement StockQty by ordered quantity (StockQty -= qty).

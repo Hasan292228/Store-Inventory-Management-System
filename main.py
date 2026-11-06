@@ -404,7 +404,7 @@ class SalePage(SalePageUI, _SaleBase):
              Retrieve new OrderID using SCOPE_IDENTITY().
            - OrderItems: Insert each line item (OrderID, Barcode, Quantity, PricePaid).
            - Payments: OrderID, Amount = final total, Type = cmbPaymentType ('Cash' or 'Card'), Status = 'Completed' (Paid).
-           - Transactions: OrderID, TransactionDate = SYSDATETIME(), Type = 'Sale'.
+           - Transactions: OrderID, TransactionDate = SYSDATETIME(), Type = 'Sale', Amount = final total.
 
         4. Update:
            - Products: Decrement StockQty by purchased quantity (StockQty -= qty).
@@ -554,7 +554,7 @@ class RefundsPage(RefundsPageUI, _RefundsBase):
     def populate_refund_history(self):
         """
         Fills tblRefunds from Transactions (Type='Refund') JOIN Orders JOIN OrderItems.
-        Columns: Refund ID | Date | Sale ID | Product | Return Qty | Amount
+        Columns: Transaction ID | Date | Sale ID | Product | Return Qty | Amount (Transactions.Amount)
         """
         connection = get_connection()
         cursor = connection.cursor()
@@ -608,14 +608,14 @@ class RefundsPage(RefundsPageUI, _RefundsBase):
 
         2. Calculate Refund Amount:
            - For each line item being refunded:
-               Amount = PricePaid * (ReturnQty / Qty Sold).
-           - Compute total refund amount = sum of line refund amounts.
-           - Update lblRefundTotal.
+               Line Amount = PricePaid * (ReturnQty / Qty Sold).
+           - Compute Total Refund Amount = sum of line refund amounts.
+           - Update lblRefundTotal with the calculated total refund amount.
 
         3. Insert (in a transaction):
            - Begin transaction: connection.autocommit = False
-           - Transactions: Write SQL query with parameters to INSERT refund transaction:
-             (OrderID, TransactionDate = SYSDATETIME(), Type = 'Refund').
+           - Transactions: Write SQL query with parameters to INSERT refund transaction with Amount:
+             (OrderID, TransactionDate = SYSDATETIME(), Type = 'Refund', Amount = total_refund_amount).
            - Retrieve the newly generated TransactionID (SCOPE_IDENTITY()) and display in lblRefundId.
 
         4. Update:
