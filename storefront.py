@@ -424,24 +424,49 @@ class StorefrontWindow(StorefrontWindowUI, _StorefrontBase):
 
     def _place_order(self):
         """
-        TODO (Complex – full checkout flow):
-        1. Validate: cart has items; pteDeliveryAddress is not empty; customer is logged in.
-        2. Open connection = get_connection()
-        3. Write SQL query to insert new order into Orders with Type 'Online'.
-           Retrieve the new OrderID using SCOPE_IDENTITY().
-        4. For each item in self._cart_items:
-               - Write SQL query to insert item into OrderItems.
-               - Write SQL query to deduct quantity from Products.StockQty.
-        5. Write SQL query to insert payment record into Payments.
-        6. Write SQL query to insert transaction record into Transactions with Type 'Sale'.
-        7. If loyalty points were redeemed, write SQL query to deduct points from LoyaltyCards.
-        8. Commit: connection.commit(); connection.close()
-        9. Show success: QMessageBox.information(self, "Order Placed",
-               f"Your order #{order_id} has been placed!\nEstimated delivery in 3-5 business days.")
-        10. Clear cart: self._cart_items.clear(); self.tblCart.setRowCount(0)
-            Reset discounts: self._voucher_discount_pct = 0.0; self._points_val = 0.0
-            self._recalculate_cart_totals()
-        11. Reload account profile to refresh points balance.
+        TODO: MT1 — Complete Sale (Online Store Channel)
+        Screen: Online Store → Cart & Checkout → Place order.
+        Entities:
+        - Written: Orders, OrderItems, Payments, Transactions, Products, LoyaltyCards
+        - Read: Categories, Discounts, CategoryDiscounts, Customers
+
+        1. Validate:
+           - Cart must have at least 1 item (self._cart_items).
+           - Customer must be logged in (self.customer).
+           - Delivery address is required: pteDeliveryAddress.toPlainText().strip() must not be empty.
+           - For each line item in self._cart_items:
+               * Verify PRODUCT.StockQty >= requested qty.
+               * Verify qty <= CATEGORY.BuyLimit (if BuyLimit is set for that category).
+           - If voucher was applied:
+               * Verify voucher code exists in Discounts table.
+               * Verify today's date is between StartDate and EndDate.
+               * Verify cart subtotal is between MinOrderAmt and MaxOrderAmt (if specified).
+
+        2. Price:
+           - Discount: Apply DiscountPercentage only to line items whose category is in CategoryDiscounts (self._voucher_categories).
+           - Points: Verify redeemed points <= LoyaltyCards.Points (active card only: ExpiryDate >= today)
+             and points value <= remaining amount after voucher discount.
+           - Tax: Calculate tax at CATEGORY.TaxRate on the discounted amount per item.
+
+        3. Insert (Online Store Sale):
+           - Begin transaction: connection.autocommit = False
+           - Orders: Type = 'Online', Status = 'Processing', DeliveryAddress = address, TotalAmt = final total.
+             Retrieve new OrderID using SCOPE_IDENTITY().
+           - OrderItems: Insert each cart item (OrderID, Barcode, Quantity, PricePaid).
+           - Payments: OrderID, Amount = final total, Type = cmbPaymentType ('Card', 'Bank transfer', 'Cash on delivery'),
+             Status = 'Pending' if payment type is 'Cash on delivery', otherwise 'Completed' (Paid).
+           - Transactions: OrderID, TransactionDate = SYSDATETIME(), Type = 'Sale'.
+
+        4. Update:
+           - Products: Decrement StockQty by ordered quantity (StockQty -= qty).
+             (Note: Any product that now reaches StockQty <= PreorderAmt appears in the stocker's low-stock list).
+           - LoyaltyCards: If customer has an active card, Points += (earned_points - redeemed_points).
+
+        5. Commit & Rollback:
+           - Wrap all operations in a try/except block.
+           - Any failure rolls back (connection.rollback()), so no order exists without lines, payment, transaction and stock change.
+           - On success: connection.commit(), show QMessageBox, clear cart (self._cart_items.clear(), tblCart.setRowCount(0)),
+             reset discounts and recalculate totals, and reload account profile.
         """
         pass
 

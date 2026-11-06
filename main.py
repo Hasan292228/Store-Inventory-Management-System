@@ -375,25 +375,47 @@ class SalePage(SalePageUI, _SaleBase):
 
     def _complete_sale(self):
         """
-        TODO: Validate before saving:
-        - tblSaleItems must have at least one row.
-        - cmbPaymentType must have a selection.
+        TODO: MT1 — Complete Sale (In-Store Channel)
+        Screen: New Sale → Complete sale.
+        Entities:
+        - Written: Orders, OrderItems, Payments, Transactions, Products, LoyaltyCards
+        - Read: Categories, Discounts, CategoryDiscounts, Customers
 
-        TODO: Database steps:
-        1.  Write SQL query to insert new order into Orders with Type 'In-Store' and Status 'Completed'.
-        2.  Retrieve the newly generated OrderID (using SCOPE_IDENTITY()).
-        3.  For each row in tblSaleItems:
-                - Write SQL query to insert order item into OrderItems.
-                - Write SQL query to update Products table to deduct purchased quantity from StockQty.
-                - TODO: Validate StockQty does not go negative before the update.
-        4.  Write SQL query to insert payment record into Payments.
-        5.  Write SQL query to insert transaction record into Transactions with Type 'Sale'.
-        6.  If loyalty card is attached:
-                - Write SQL query to update points in LoyaltyCards (add earned or deduct redeemed points).
-                - TODO: Validate redeemed points do not exceed available points.
-        7.  Commit changes and close connection.
-        8.  lblSaleId.setText(str(order_id))
-        9.  QMessageBox.information(...) then call self._clear_sale()
+        1. Validate:
+           - tblSaleItems must have at least one line item.
+           - cmbPaymentType must have a selection ('Cash' or 'Card').
+           - For each line item in tblSaleItems:
+               * Verify PRODUCT.StockQty >= requested qty.
+               * Verify qty <= CATEGORY.BuyLimit (if BuyLimit is set for that product's category).
+           - If a voucher code was applied:
+               * Verify voucher code exists in Discounts table.
+               * Verify today's date is within StartDate and EndDate.
+               * Verify sale subtotal is within [MinOrderAmt, MaxOrderAmt] (if specified).
+
+        2. Price:
+           - Discount: Apply DiscountPercentage only to items whose category is in CategoryDiscounts (self._active_voucher).
+           - Loyalty points: Verify redeemed points <= LoyaltyCards.Points (active card only: ExpiryDate >= today)
+             and points cash value <= remaining amount left after voucher discount.
+           - Tax: Calculate tax at CATEGORY.TaxRate on the discounted amount per item.
+
+        3. Insert (In-Store Sale):
+           - Begin transaction: connection.autocommit = False
+           - Orders: Type = 'In-Store', Status = 'Completed', DeliveryAddress = NULL, TotalAmt = final total.
+             Retrieve new OrderID using SCOPE_IDENTITY().
+           - OrderItems: Insert each line item (OrderID, Barcode, Quantity, PricePaid).
+           - Payments: OrderID, Amount = final total, Type = cmbPaymentType ('Cash' or 'Card'), Status = 'Completed' (Paid).
+           - Transactions: OrderID, TransactionDate = SYSDATETIME(), Type = 'Sale'.
+
+        4. Update:
+           - Products: Decrement StockQty by purchased quantity (StockQty -= qty).
+             (Note: Any product that now reaches StockQty <= PreorderAmt will automatically appear in MT2 low-stock list).
+           - LoyaltyCards: If an active loyalty card is attached, update points:
+             Points += (earned_points - redeemed_points).
+
+        5. Commit & Rollback:
+           - Wrap all database operations in a try/except block.
+           - Any failure rolls back (connection.rollback()), so no order exists without its lines, payment, transaction and stock change.
+           - On success: connection.commit(), show confirmation (lblSaleId.setText(str(order_id)), QMessageBox), and call self._clear_sale().
         """
         pass
 
@@ -547,35 +569,64 @@ class RefundsPage(RefundsPageUI, _RefundsBase):
 
     def _lookup_sale(self):
         """
-        TODO: Validate
-        - edSaleId must not be empty.
-        - TODO: Validate sale exists in Orders table.
+        TODO: MT3 (Step 1) — Load Sale & Return Eligibility
+        Screen: Refunds → Find sale / Look up.
+        Entities: Orders, OrderItems, Categories, Transactions (read).
 
-        TODO: Write SQL query to fetch purchased items for this OrderID,
-        including sold quantity, any previously returned quantity, and return period.
+        1. Validate:
+           - edSaleId must not be empty.
+           - Write SQL query to verify OrderID exists in Orders table.
 
-        Fill tblReturnItems with columns:
-            Barcode | Product | Sold | Already Returned | Return Qty | Price | Within Period
-        'Within Period' = Yes if (OrderDate + ReturnPeriod days) >= today.
+        2. Load Order Details:
+           - Fetch OrderDate and TotalAmt for the OrderID and update lblSaleSummary.
 
-        Update lblSaleSummary with order date and total.
+        3. Load Line Items & Calculate Return Eligibility:
+           - For each line item in OrderItems for this OrderID:
+               * Fetch Barcode, Product Name, Quantity (Qty Sold), and PricePaid.
+               * Fetch Category.ReturnPeriod for the item's category.
+               * Calculate Already Returned = SUM(ReturnQty) from prior Transactions (Type = 'Refund')
+                 for this OrderID and Barcode.
+               * Calculate Return Eligibility:
+                 'Within Period' = 'Yes' if (OrderDate + ReturnPeriod days >= today), else 'No'.
+           - Populate tblReturnItems with columns:
+             Barcode | Product | Qty Sold | Already Returned | Return Qty (default 0) | Price Paid | Within Return Period
         """
         pass
 
     def _issue_refund(self):
         """
-        TODO: Validate before saving:
-        - At least one row in tblReturnItems must have Return Qty > 0.
-        - TODO: Validate Return Qty <= (Sold - Already Returned) for each item.
-        - TODO: Validate item is within the return period (Within Period = Yes).
+        TODO: MT3 — Issue Refund
+        Screen: Refunds → Issue refund.
+        Entities: Transactions, Products (written); Orders, OrderItems, Categories (read).
 
-        TODO: Database steps for each item with Return Qty > 0:
-        1.  Write SQL query to insert a refund transaction into Transactions.
-        2.  Write SQL query to update Products table to restore returned stock quantity.
-        3.  Calculate total refund amount and update lblRefundTotal.
-        4.  connection.commit(); connection.close()
-        5.  QMessageBox.information(...)
-        6.  Call self.populate_refund_history() to refresh history.
+        1. Validate:
+           - At least one item in tblReturnItems must have Return Qty > 0.
+           - For each line item with Return Qty > 0:
+               * Validate: 0 < ReturnQty <= (Qty Sold - Already Returned).
+               * Validate: Item is within return period ('Within Return Period' == 'Yes').
+                 Items past their return period cannot be refunded.
+
+        2. Calculate Refund Amount:
+           - For each line item being refunded:
+               Amount = PricePaid * (ReturnQty / Qty Sold).
+           - Compute total refund amount = sum of line refund amounts.
+           - Update lblRefundTotal.
+
+        3. Insert (in a transaction):
+           - Begin transaction: connection.autocommit = False
+           - Transactions: Write SQL query with parameters to INSERT refund transaction:
+             (OrderID, TransactionDate = SYSDATETIME(), Type = 'Refund').
+           - Retrieve the newly generated TransactionID (SCOPE_IDENTITY()) and display in lblRefundId.
+
+        4. Update:
+           - Products: For each refunded item, write SQL query with parameters to restore stock:
+             StockQty += ReturnQty where Barcode = line.Barcode.
+
+        5. Commit & Rollback:
+           - All-or-nothing: Wrap all steps in a try/except block.
+           - If any validation or database operation fails, execute connection.rollback()
+             so a failed line means nothing is refunded and no stock changes take place.
+           - On success: connection.commit(), show QMessageBox.information(), and call self.populate_refund_history().
         """
         pass
 
@@ -720,25 +771,34 @@ class ProductsPage(ProductsPageUI, _ProductsBase):
 
     def _save_product(self):
         """
-        TODO:
-        1. TODO: Validate permission – only Manager can save/edit products:
-               if getattr(self.window(), "_employee", {}).get("role") != "Manager":
-                   QMessageBox.warning(self, "Access Denied", "Only managers can modify product details.")
-                   return
+        TODO: MT4 — Manager Can Add Products to Categories
+        Screen: Products → Save.
+        Entities: Categories, Employees (read & validated); Products (written).
 
-        2. Validate before saving:
-           - Barcode, Name, Category must not be empty.
-           - TODO: Validate CostPrice >= 0 (was a CHECK constraint).
-           - TODO: Validate SalePrice >= 0 (was a CHECK constraint).
-           - TODO: Validate StockQty >= 0 (was a CHECK constraint).
-           - TODO: Validate PreorderAmt >= 0 (was a CHECK constraint).
-           - TODO: Validate WarrantyPeriod >= 0 (was a CHECK constraint).
+        1. Validate Permission:
+           - Verify current user role is 'Manager':
+             if getattr(self.window(), "_employee", {}).get("role") != "Manager":
+                 QMessageBox.warning(self, "Access Denied", "Only managers can add or modify products.")
+                 return
 
-        3. Database query:
-           - If Barcode already exists in DB → write SQL query with parameters to UPDATE product details.
-           - Else → write SQL query with parameters to INSERT new product.
+        2. Validate Inputs:
+           - Barcode, Name, and cmbCategory selection must not be empty.
+           - Verify CategoryName exists in Categories table.
+           - Numerical validations:
+               * CostPrice >= 0 (dspCostPrice.value())
+               * SalePrice >= 0 (dspSalePrice.value())
+               * StockQty >= 0 (spnStockQty.value())
+               * PreorderAmt >= 0 (spnPreorderAmt.value())
+               * WarrantyPeriod >= 0 (spnWarranty.value())
 
-        4. Refresh table.
+        3. Insert / Update Product:
+           - Check if Barcode already exists in Products table:
+               * If exists: Write SQL query with parameters to UPDATE product fields and CategoryName.
+               * Else: Write SQL query with parameters to INSERT new product linked to CategoryName.
+
+        4. Commit & Refresh:
+           - Commit transaction and show success message (QMessageBox.information).
+           - Refresh tblProducts by calling self.populate_products_table().
         """
         pass
 
@@ -877,21 +937,42 @@ class CatalogRulesPage(CatalogRulesPageUI, _CatalogBase):
 
     def _save_discount(self):
         """
-        TODO: Validate before saving:
-        - Name must not be empty.
-        - TODO: Validate EndDate >= StartDate (was a CHECK constraint).
-        - TODO: Validate DiscountPercentage > 0 and <= 100 (was a CHECK constraint).
-        - TODO: Validate MinOrderAmt >= 0 (was a CHECK constraint).
-        - TODO: Validate MaxOrderAmt >= MinOrderAmt if provided (was a CHECK constraint).
-        - Voucher code must be unique if provided (query DB to check).
+        TODO: MT5 — Manager Can Add New Discounts to Categories
+        Screen: Categories & Discounts → Discounts tab → Save.
+        Entities: Categories, Employees (read & validated); Discounts, CategoryDiscounts (written).
 
-        If self._current_discount_id is None → write SQL query to INSERT new discount.
-        Else → write SQL query to UPDATE existing discount.
+        1. Validate Permission:
+           - Verify current user role is 'Manager':
+             if getattr(self.window(), "_employee", {}).get("role") != "Manager":
+                 QMessageBox.warning(self, "Access Denied", "Only managers can create or modify discounts.")
+                 return
 
-        Sync CategoryDiscounts:
-            - Write SQL query to delete existing category associations for this discount.
-            - For each checked item in lstCategories, write SQL query to insert association.
-        Refresh table.
+        2. Validate Inputs:
+           - edDiscountName.text().strip() must not be empty.
+           - Validate EndDate >= StartDate (dteEnd.date() >= dteStart.date()).
+           - Validate DiscountPercentage > 0 and <= 100 (dspDiscountPct.value()).
+           - Validate MinOrderAmt >= 0 (dspMinOrder.value()).
+           - Validate MaxOrderAmt >= MinOrderAmt if MaxOrderAmt > 0 (dspMaxOrder.value()).
+           - If VoucherCode is entered (edVoucherCode.text().strip()), verify it is unique in Discounts table.
+           - Verify at least one Category is checked in lstCategories (discounts must be assigned to categories).
+
+        3. Insert / Update Discount (in a transaction):
+           - Begin transaction: connection.autocommit = False
+           - If self._current_discount_id is None:
+                 Write SQL query with parameters to INSERT into Discounts (Name, StartDate, EndDate, DiscountPercentage, MinOrderAmt, MaxOrderAmt, VoucherCode).
+                 Retrieve new DiscountID via SCOPE_IDENTITY().
+           - Else:
+                 Write SQL query with parameters to UPDATE existing Discounts row for self._current_discount_id.
+
+        4. Sync CategoryDiscounts:
+           - Write SQL query with parameters to DELETE existing category associations for this DiscountID from CategoryDiscounts.
+           - For each checked item in lstCategories:
+                 Write SQL query with parameters to INSERT (CategoryName, DiscountID) into CategoryDiscounts.
+
+        5. Commit & Rollback:
+           - All-or-nothing: Wrap in try/except with connection.rollback() on any error so the discount
+             and its category links succeed together atomically.
+           - On success: connection.commit(), show QMessageBox.information(), and refresh tblDiscounts.
         """
         pass
 
@@ -1023,13 +1104,20 @@ class SuppliersPage(SuppliersPageUI, _SuppliersBase):
 
     def populate_low_stock_table(self):
         """
-        Fills tblLowStock with products at or below their reorder level.
-        Columns: Barcode | Name | Category | Stock | Reorder Level
+        TODO: MT2 (Step 1) — Load Low-Stock List Linked to Stocker
+        Entities: Products, Categories, AccessCategory (read).
+
+        1. Determine current employee Role and EmployeeID from self.window()._employee:
+           - If signed-in user is a Stocker (Role == 'Stocker'):
+                 Write SQL query to fetch products where StockQty <= PreorderAmt AND
+                 CategoryName IN (SELECT CategoryName FROM AccessCategory WHERE EmployeeID = ?)
+           - If signed-in user is a Manager (Role == 'Manager'):
+                 Write SQL query to fetch all products where StockQty <= PreorderAmt.
+        2. Fill tblLowStock with columns: Barcode | Name | Category | Stock | Reorder Level.
         """
         connection = get_connection()
         cursor = connection.cursor()
 
-        # TODO: Write SQL query to fetch low stock products (where StockQty <= PreorderAmt).
         cursor.execute("SELECT TOP 0 1, 2, 3, 4, 5")  # ← Replace with your query
         rows = cursor.fetchall()
         connection.close()
@@ -1094,38 +1182,34 @@ class SuppliersPage(SuppliersPageUI, _SuppliersBase):
 
     def _place_order(self):
         """
-        Places a restock order and increments product stock in inventory.
+        TODO: MT2 — Place Restock Order for a Low-Stock Product
+        Screen: Suppliers & Restock → Place order.
+        Entities: Products, Categories, AccessCategory, Suppliers (read & validated); ResupplyOrders (written).
 
-        TODO:
-        1. Validate inputs before proceeding:
-           - Ensure a product is selected (self._selected_barcode must not be None).
-           - Ensure cmbSupplier has a supplier selected.
-           - TODO: Validate Qty > 0 (spnOrderQty.value()).
-           - TODO: Validate TotalAmount >= 0 (dspOrderTotal.value()).
+        1. Validate:
+           - A product must be selected (self._selected_barcode is not None).
+           - Write SQL query to verify the selected product is still low-stock (StockQty <= PreorderAmt).
+           - If signed-in user is a Stocker: verify the product's category is linked to this Stocker in AccessCategory.
+           - Verify the chosen supplier exists in Suppliers table (cmbSupplier selection).
+           - Validate input values: Qty > 0 (spnOrderQty.value()), TotalAmount >= 0 (dspOrderTotal.value()),
+             and place date is given (dtePlaceDate).
 
-        2. Open database connection: connection = get_connection()
+        2. Insert (in a transaction):
+           - Begin transaction: connection.autocommit = False
+           - ResupplyOrders: Write SQL query with parameters to INSERT:
+             (Barcode, SupplierID, Qty, PlaceDate, TotalAmount).
 
-        3. Record the restock order:
-           - If self._selected_order_id is None:
-                 Write SQL query with parameters to INSERT a new order into ResupplyOrders:
-                 (Barcode, SupplierID, Qty, PlaceDate, TotalAmount)
-           - Else:
-                 Write SQL query with parameters to UPDATE the existing ResupplyOrders row.
+        3. Update (Stock increment):
+           - Products: Write SQL query with parameters to UPDATE Products table:
+             StockQty += ordered_qty for Barcode = self._selected_barcode.
 
-        4. INCREMENT PRODUCT STOCK (Automatic inventory restock):
-           - Write SQL query with parameters to UPDATE Products table:
-                 Increase StockQty by ordered quantity (StockQty = StockQty + ?)
-                 for the product matching Barcode = self._selected_barcode.
-
-        5. Commit transaction and close connection:
-           - connection.commit()
-           - connection.close()
-
-        6. Provide feedback and refresh tables:
-           - QMessageBox.information(self, "Order Placed",
-                 f"Restock order placed successfully! Stock has been incremented by {spnOrderQty.value()}.")
-           - Call self.populate_low_stock_table() to refresh low stock items.
-           - Call self.populate_orders_table() to show the new restock order.
+        4. Commit & Rollback:
+           - Wrap in try/except with connection.rollback() on any error.
+           - The checks and the insert succeed together atomically, so a restock order is never recorded
+             for a product outside the Stocker's categories, a product that is no longer low-stock,
+             or a supplier that no longer exists.
+           - On success: connection.commit(), show QMessageBox.information(), and refresh both tables
+             (self.populate_low_stock_table(), self.populate_orders_table()).
         """
         pass
 
