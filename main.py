@@ -31,6 +31,8 @@ from PyQt6.QtWidgets import (
     QApplication, QDialog, QMainWindow, QWidget,
     QTableWidgetItem, QHeaderView, QMessageBox, QListWidgetItem, QTableWidget
 )
+from PyQt6.QtPrintSupport import QPrinter, QPrintDialog
+from PyQt6.QtGui import QTextDocument
 from PyQt6.QtCore import Qt
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -572,30 +574,70 @@ class SalesHistoryPage(SalesHistPageUI, _SalesHistBase):
         self.dteFrom.setDate(QDate.currentDate().addMonths(-1))
         self.dteTo.setDate(QDate.currentDate())
         self._connect_signals()
+        self._search_sales()
 
     def _connect_signals(self):
-        # TODO: Connect btnSearch.clicked                     → self._search_sales
-        # TODO: Connect tblSales.itemSelectionChanged        → self._load_sale_detail
-        # TODO: Connect btnMarkDelivered.clicked             → self._mark_delivered
-        # TODO: Connect btnMarkPaid.clicked                  → self._mark_paid
-        # TODO: Connect btnRefundSale.clicked                → self._open_refund
-        # TODO: Connect btnPrintReceipt.clicked              → self._print_receipt (optional)
-        pass
+        self.dteFrom.dateChanged.connect(self._search_sales)
+        self.dteTo.dateChanged.connect(self._search_sales)
+        self.btnSearch.clicked.connect(self._search_sales)
+        self.cmbSaleTypeFilter.currentIndexChanged.connect(self._search_sales)
+        self.cmbPaymentFilter.currentIndexChanged.connect(self._search_sales)
+        self.edSearch.returnPressed.connect(self._search_sales)
+        self.tblSales.itemSelectionChanged.connect(self._load_sale_detail)
+        self.btnMarkDelivered.clicked.connect(self._mark_delivered)
+        self.btnMarkPaid.clicked.connect(self._mark_paid)
+        self.btnRefundSale.clicked.connect(self._open_refund)
+        self.btnPrintReceipt.clicked.connect(self._print_receipt)
 
     def refresh(self):
         self.populate_sales_table()
-
+        
     def populate_sales_table(self, from_date=None, to_date=None,
-                              sale_type=None, payment_status=None,
-                              search_text=None):
+                             sale_type=None, payment_status=None,
+                             search_text=None):
         """
-        Fills tblSales from Orders JOIN Payments.
+        Fills tblSales from Orders LEFT JOIN Payments (T-SQL Compatible).
         Columns: Sale ID | Date | Type | Status | Total | Payment Status
         """
         connection = get_connection()
         cursor = connection.cursor()
+        where_condition = []
+        parm_list = []  
 
-        cursor.execute("Select Orders.OrderID, OrderDate, Orders.Type, Orders.TotalAmt,Orders.Status, Payments.Status from Orders Join Payments on Orders.OrderID = Payments.OrderID ORDER BY OrderDate DESC")
+        if from_date is not None:
+            where_condition.append("OrderDate >= ?")
+            parm_list.append(str(from_date))
+
+        if to_date is not None:
+            where_condition.append("OrderDate <= ?")
+            parm_list.append(f"{str(to_date)} 23:59:59.997")
+
+        if sale_type is not None and sale_type != "All types" and sale_type != "":
+            where_condition.append("Orders.Type = ?")
+            parm_list.append(sale_type)
+
+        if payment_status is not None and payment_status != "Any payment status" and payment_status != "":
+            where_condition.append("Payments.Status = ?")
+            parm_list.append(payment_status)
+
+        if search_text is not None and search_text != "":
+            where_condition.append("Orders.OrderID LIKE ?")
+            parm_list.append(f"%{search_text}%")
+
+        base_query = (
+            "SELECT Orders.OrderID, OrderDate, Orders.Type, Orders.TotalAmt, "
+            "Orders.Status, Payments.Status "
+            "FROM Orders "
+            "LEFT JOIN Payments ON Orders.OrderID = Payments.OrderID"
+        )
+
+        if where_condition:
+            QUERY = base_query + " WHERE " + " AND ".join(where_condition) + " ORDER BY OrderDate DESC"
+            cursor.execute(QUERY, tuple(parm_list))
+        else:
+            QUERY = base_query + " ORDER BY OrderDate DESC"
+            cursor.execute(QUERY)
+
         rows = cursor.fetchall()
         connection.close()
 
@@ -607,8 +649,12 @@ class SalesHistoryPage(SalesHistPageUI, _SalesHistBase):
         Read dteFrom, dteTo, cmbSaleTypeFilter, cmbPaymentFilter, edSearch.
         Call self.populate_sales_table(...) passing the filter values.
         """
-        pass
-
+        from_date = self.dteFrom.date().toPyDate()
+        to_date = self.dteTo.date().toPyDate()
+        SaleTypeFilter = self.cmbSaleTypeFilter.currentText().strip()
+        PaymentFilter = self.cmbPaymentFilter.currentText().strip()
+        Search = self.edSearch.text().strip()
+        self.populate_sales_table(from_date,to_date,SaleTypeFilter,PaymentFilter,Search)
     def _load_sale_detail(self):
         """
         TODO:
@@ -618,8 +664,32 @@ class SalesHistoryPage(SalesHistPageUI, _SalesHistBase):
         4.  Write SQL query to fetch order and payment details for this OrderID and fill detail labels
             (lblDetStatus, lblDetAddress, lblDetPayment, lblDetTotal).
         """
-        pass
-
+        row = self.tblSales.currentRow()
+        item = self.tblSales.item(row,0)
+        if item == None:
+            return
+        orderID = int(item.data(0))
+        connection = get_connection()
+        cursor = connection.cursor()
+        query = ("select OrderItems.Barcode, Products.Name, Quantity, PricePaid from OrderItems JOIN Products "
+                "on OrderItems.Barcode = Products.Barcode where OrderItems.OrderID = ?")
+        rows = cursor.execute(query, (orderID,)).fetchall()
+        connection.close()
+        _fill_table(self.tblSaleInfoItems,rows)
+        connection = get_connection()
+        cursor = connection.cursor()
+        query = ("select Orders.Status, Orders.DeliveryAddress, Payments.Type, "
+                "Payments.Amount from Orders join Payments on "
+                "Orders.OrderID = Payments.OrderID where Orders.OrderID = ?")
+        details = cursor.execute(query, (orderID,)).fetchone()
+        connection.close()
+        self.lblDetStatus.setText(details.Status)
+        if details.DeliveryAddress != None:
+            self.lblDetAddress.setText(details.DeliveryAddress)
+        else:
+            self.lblDetAddress.setText("-")
+        self.lblDetPayment.setText(details.Type)
+        self.lblDetTotal.setText(str(float(details.Amount)))
     def _mark_delivered(self):
         """
         TODO:
@@ -628,7 +698,24 @@ class SalesHistoryPage(SalesHistPageUI, _SalesHistBase):
         3.  Write SQL query to update Orders status to 'Delivered' for this OrderID.
         4.  Refresh the table.
         """
-        pass
+        row = self.tblSales.currentRow()
+        item = self.tblSales.item(row,0)
+        if item == None:
+            return
+        orderID = int(item.data(0))
+        status = self.tblSales.item(row,4)
+        if status is None:
+            return 
+        status = str(status.data(0))
+        if status == "Shipped":
+            connection = get_connection()
+            cursor = connection.cursor()
+            cursor.execute("UPDATE Orders SET Status = 'Delivered' WHERE OrderID = ?", (orderID,))
+            connection.commit()
+            connection.close()
+            self._search_sales()
+        else:
+            QMessageBox.information(None, "Notice", "Only Shipped Items Can Be Marked Delivered")
 
     def _mark_paid(self):
         """
@@ -638,7 +725,24 @@ class SalesHistoryPage(SalesHistPageUI, _SalesHistBase):
         3.  Write SQL query to update Payments status to 'Completed' for this OrderID.
         4.  Refresh the table.
         """
-        pass
+        row = self.tblSales.currentRow()
+        item = self.tblSales.item(row,0)
+        if item == None:
+            return
+        orderID = int(item.data(0))
+        status = self.tblSales.item(row,5)
+        if status is None:
+            return 
+        status = str(status.data(0))
+        if status == "Pending":
+            connection = get_connection()
+            cursor = connection.cursor()
+            cursor.execute("UPDATE Payments SET Status = 'Completed' WHERE OrderID = ?", (orderID,))
+            connection.commit()
+            connection.close()
+            self._search_sales()
+        else:
+            QMessageBox.information(None, "Notice", "Only Pending Payment Can be Marked as Completed")
 
     def _open_refund(self):
         """
@@ -647,11 +751,94 @@ class SalesHistoryPage(SalesHistPageUI, _SalesHistBase):
         (index 2 in pageStack) to the Refunds page, pre-filling edSaleId.
         Access MainWindow via self.window().refunds_page.edSaleId.setText(...)
         """
-        pass
+        row = self.tblSales.currentRow()
+        item = self.tblSales.item(row,0)
+        if item == None:
+            return
+        orderID = int(item.data(0))
+        main_window = self.window()
+        main_window.pageStack.setCurrentIndex(2)
+        main_window.refunds_page.edSaleId.setText(str(orderID))
 
     def _print_receipt(self):
-        """TODO (optional): Format and print/export a receipt for the selected sale."""
-        pass
+        """Format and print a receipt for the selected sale with a full interactive Print Dialog."""
+
+        row = self.tblSales.currentRow()
+        if row == -1:
+            QMessageBox.warning(self, "Selection Error", "Please select a sale from the table first.")
+            return
+            
+        id_item = self.tblSales.item(row, 0)
+        date_item = self.tblSales.item(row, 1)
+        total_item = self.tblSales.item(row, 2) 
+        
+        if id_item is None or date_item is None or total_item is None:
+            return
+            
+        orderID = int(id_item.data(0))
+        OrderDate = str(date_item.data(0))
+        totalAmt = str(total_item.data(0))
+        
+        items = []
+        for r in range(self.tblSaleInfoItems.rowCount()): 
+            prod_item = self.tblSaleInfoItems.item(r, 1)
+            qty_item = self.tblSaleInfoItems.item(r, 2)
+            price_item = self.tblSaleInfoItems.item(r, 3)
+            
+            if prod_item and qty_item and price_item:
+                items.append({
+                    'Product': str(prod_item.data(0)),
+                    'Qty': str(qty_item.data(0)),
+                    'Price Paid': str(price_item.data(0))
+                })
+
+        html_content = f"""
+        <html>
+        <head>
+            <style>
+                body {{ font-family: 'Courier New', Courier, monospace; width: 100%; margin: 0; padding: 0; font-size: 12px; }}
+                .center {{ text-align: center; }}
+                .right {{ text-align: right; }}
+                .bold {{ font-weight: bold; }}
+                .divider {{ border-top: 1px dashed #000; margin: 5px 0; }}
+                table {{ width: 100%; border-collapse: collapse; }}
+            </style>
+        </head>
+        <body>
+            <div class="center bold" style="font-size: 14px;">RETAIL STORE MANAGEMENT</div>
+            <div class="center">Receipt Voucher</div>
+            <div class="divider"></div>
+            <div><b>Order ID:</b> {orderID}</div>
+            <div><b>Date:</b> {OrderDate}</div>
+            <div class="divider"></div>
+            
+            <table>
+        """        
+        for i in items:
+            html_content += f"""
+                <tr>
+                    <td>{i['Product']} (x{i['Qty']})</td>
+                    <td class="right">Rs. {i['Price Paid']}</td>
+                </tr>
+            """
+            
+        html_content += f"""
+            </table>
+            <div class="divider"></div>
+            <div class="right bold" style="font-size: 13px;">TOTAL AMOUNT: Rs. {totalAmt}</div>
+            <br>
+            <div class="center bold">Thank you for your purchase!</div>
+        </body>
+        </html>
+        """
+
+        doc = QTextDocument()
+        doc.setHtml(html_content)
+        printer = QPrinter(QPrinter.PrinterMode.HighResolution)
+        printDialog = QPrintDialog(printer, self)
+        if printDialog.exec() == QPrintDialog.DialogCode.Accepted:
+            doc.print(printer)
+
 
 
 # ===========================================================================
