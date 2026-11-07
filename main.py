@@ -234,15 +234,6 @@ class SalePage(SalePageUI, _SaleBase):
         self._connect_signals()
 
     def _connect_signals(self):
-        # TODO: Connect btnAddItem.clicked      → self._add_item_to_sale
-        # TODO: Connect btnRemoveItem.clicked   → self._remove_selected_item
-        # TODO: Connect btnClearSale.clicked    → self._clear_sale
-        # TODO: Connect btnFindCustomer.clicked → self._find_customer
-        # TODO: Connect btnApplyPoints.clicked  → self._apply_points
-        # TODO: Connect btnApplyVoucher.clicked → self._apply_voucher
-        # TODO: Connect btnCompleteSale.clicked → self._complete_sale
-        # TODO: Connect btnCancelSale.clicked   → self._cancel_sale
-        # TODO: Connect btnRegisterCustomer.clicked → open customer registration form
         self.btnAddItem.clicked.connect(self._add_item_to_sale)
         self.btnRemoveItem.clicked.connect(self._remove_selected_item)
         self.btnClearSale.clicked.connect(self._clear_sale)
@@ -305,20 +296,8 @@ class SalePage(SalePageUI, _SaleBase):
     def _add_item_to_sale(self):
         """
         Adds a product to tblSaleItems by barcode lookup.
-
-        TODO: Validate
-        - Barcode must not be empty.
-        - Quantity (spnQty) must be > 0.
-        - Product must exist in the database.
-        - StockQty must be >= requested quantity (show lblProductInfo if not).
-
-        TODO: Write SQL query to fetch product details (Name, SalePrice, CategoryName, StockQty)
-        by Barcode from Products.
-
-        TODO: If found, insert a row into tblSaleItems:
-            Barcode | Product | Qty | Unit Price | Price Paid
-        where Price Paid = SalePrice * Qty.
-        Then call self._recalculate_totals().
+        Validates barcode, quantity, stock availability, and buy limit.
+        Inserts a row into tblSaleItems and calls self._recalculate_totals().
         """
         barcode = self.edBarcode.text().strip()
         spnQty = int(self.spnQty.value())
@@ -339,27 +318,14 @@ class SalePage(SalePageUI, _SaleBase):
                 self.lblProductInfo.setText("Wrong Barcode, or quantity exceeds Stock Quantity or Buy Limit")
                 self.lblProductInfo.setVisible(True)
     def _remove_selected_item(self):
-        """
-        TODO:
-        - Get selected row: row = self.tblSaleItems.currentRow()
-        - If row >= 0: self.tblSaleItems.removeRow(row)
-        - Call self._recalculate_totals()
-        """
+        """Removes the currently selected row from tblSaleItems and recalculates totals."""
         row = self.tblSaleItems.currentRow()
         if row >= 0:
             self.tblSaleItems.removeRow(row)
             self._recalculate_totals()
 
     def _clear_sale(self):
-        """
-        TODO:
-        - self.tblSaleItems.setRowCount(0)
-        - Clear edBarcode, edCustomerSearch, edVoucher
-        - Reset lblCustomerName, lblLoyalty, lblProductInfo to default text
-        - Reset lblSubtotal, lblDiscountAmt, lblPointsAmt, lblTax, lblTotal to 'Rs 0.00'
-        - Reset lblDiscountInfo, lblPointsValue
-        - spnPointsToRedeem.setValue(0), disable btnApplyPoints
-        """
+        """Resets all sale widgets, labels, and internal state to their default/empty values."""
         self.tblSaleItems.setRowCount(0)
         self.edBarcode.clear()
         self.edCustomerSearch.clear()
@@ -383,10 +349,9 @@ class SalePage(SalePageUI, _SaleBase):
         self.loyaltycard = None
     def _find_customer(self):
         """
-        TODO: Write SQL query to look up customer and loyalty card details
-        by loyalty card code or contact number.
-        Display information in lblCustomerName and lblLoyalty.
-        Enable spnPointsToRedeem and btnApplyPoints if card is Active.
+        Looks up customer and loyalty card details by card code.
+        Displays info in lblCustomerName and lblLoyalty.
+        Enables spnPointsToRedeem and btnApplyPoints if the card is Active.
         """
         LoyaltyCard = self.edCustomerSearch.text().strip()
         connection = get_connection()
@@ -409,11 +374,9 @@ class SalePage(SalePageUI, _SaleBase):
             self.lblCustomerName.setText("Incorrect Card")
     def _apply_points(self):
         """
-        TODO:
-        - Read self.spnPointsToRedeem.value()
-        - TODO: Validate points do not exceed available points shown in lblLoyalty.
-        - Convert points to currency (e.g. 1 point = Rs 1.0 – confirm with instructor)
-        - Update lblPointsValue and call self._recalculate_totals()
+        Redeems loyalty points: validates against available balance, converts
+        points to currency using the cashback rate, updates lblPointsValue,
+        and calls self._recalculate_totals().
         """
         val = int(self.spnPointsToRedeem.value())
         ind = self.lblLoyalty.text().find("Points:- ")
@@ -426,17 +389,10 @@ class SalePage(SalePageUI, _SaleBase):
             self._recalculate_totals()
     def _apply_voucher(self):
         """
-        TODO: Apply Category-Level Voucher Discount
-        1. Read voucher code from edVoucher.text().strip().
-        2. TODO: Validate voucher code is not empty.
-        3. Write SQL query with parameters to look up active discount from Discounts table by VoucherCode
-           (ensure current date is between StartDate and EndDate).
-        4. TODO: Validate order subtotal against MinOrderAmt and MaxOrderAmt (if specified).
-        5. Write SQL query with parameters to fetch all eligible CategoryNames from CategoryDiscounts table
-           matching this DiscountID.
-        6. Store active voucher details (e.g. self._active_voucher = {'pct': discount_percentage, 'categories': set(categories)}).
-        7. Display feedback in lblDiscountInfo (e.g. f"{pct}% discount on eligible categories applied!").
-        8. Call self._recalculate_totals() to calculate discount on eligible items.
+        Looks up the voucher code in the Discounts table, validates it against
+        the order subtotal (MinOrderAmt), fetches eligible categories from
+        CategoryDiscounts, stores the active voucher, and calls
+        self._recalculate_totals().
         """
         code = self.edVoucher.text().strip()
         if code == "":
@@ -480,18 +436,10 @@ class SalePage(SalePageUI, _SaleBase):
 
     def _recalculate_totals(self):
         """
-        TODO:
-        1. Walk tblSaleItems and compute total subtotal from column 4 (Price Paid).
-        2. Calculate category-level voucher discount:
-           - If a voucher is active, check each item's CategoryName (query or look up from Products table).
-           - If the product's category is in self._active_voucher['categories']:
-                 item_discount = item_total * (self._active_voucher['pct'] / 100.0)
-                 accumulate item_discount into total_voucher_discount.
-           - Products not belonging to an eligible category receive no discount.
-        3. Subtract points discount (if redeemed).
-        4. Add tax based on category tax rate (look up CategoryName -> Categories.TaxRate for each item).
-        5. Final total = subtotal - total_voucher_discount - points_discount + tax.
-        6. Update labels: lblSubtotal, lblDiscountAmt, lblPointsAmt, lblTax, lblTotal.
+        Recalculates and updates all totals in the sale summary.
+        Applies category-level voucher discounts (capped at MaxDiscount) per item,
+        subtracts redeemed points, adds per-category tax, and updates
+        lblSubtotal, lblDiscountAmt, lblPointsAmt, lblTax, and lblTotal.
         """
         subtotal = 0
         discount = 0
@@ -547,47 +495,11 @@ class SalePage(SalePageUI, _SaleBase):
             
     def _complete_sale(self):
         """
-        TODO: MT1 — Complete Sale (In-Store Channel)
+        MT1 — Complete Sale (In-Store Channel)
         Screen: New Sale → Complete sale.
         Entities:
         - Written: Orders, OrderItems, Payments, Transactions, Products, LoyaltyCards
         - Read: Categories, Discounts, CategoryDiscounts, Customers
-
-        1. Validate:
-           - tblSaleItems must have at least one line item.
-           - cmbPaymentType must have a selection ('Cash' or 'Card').
-           - For each line item in tblSaleItems:
-               * Verify PRODUCT.StockQty >= requested qty.
-               * Verify qty <= CATEGORY.BuyLimit (if BuyLimit is set for that product's category).
-           - If a voucher code was applied:
-               * Verify voucher code exists in Discounts table.
-               * Verify today's date is within StartDate and EndDate.
-               * Verify sale subtotal is within [MinOrderAmt, MaxOrderAmt] (if specified).
-
-        2. Price:
-           - Discount: Apply DiscountPercentage only to items whose category is in CategoryDiscounts (self._active_voucher).
-           - Loyalty points: Verify redeemed points <= LoyaltyCards.Points (active card only: ExpiryDate >= today)
-             and points cash value <= remaining amount left after voucher discount.
-           - Tax: Calculate tax at CATEGORY.TaxRate on the discounted amount per item.
-
-        3. Insert (In-Store Sale):
-           - Begin transaction: connection.autocommit = False
-           - Orders: Type = 'In-Store', Status = 'Completed', DeliveryAddress = NULL, TotalAmt = final total.
-             Retrieve new OrderID using SCOPE_IDENTITY().
-           - OrderItems: Insert each line item (OrderID, Barcode, Quantity, PricePaid).
-           - Payments: OrderID, Amount = final total, Type = cmbPaymentType ('Cash' or 'Card'), Status = 'Completed' (Paid).
-           - Transactions: OrderID, TransactionDate = SYSDATETIME(), Type = 'Sale', Amount = final total.
-
-        4. Update:
-           - Products: Decrement StockQty by purchased quantity (StockQty -= qty).
-             (Note: Any product that now reaches StockQty <= PreorderAmt will automatically appear in MT2 low-stock list).
-           - LoyaltyCards: If an active loyalty card is attached, update points:
-             Points += (earned_points - redeemed_points).
-
-        5. Commit & Rollback:
-           - Wrap all database operations in a try/except block.
-           - Any failure rolls back (connection.rollback()), so no order exists without its lines, payment, transaction and stock change.
-           - On success: connection.commit(), show confirmation (lblSaleId.setText(str(order_id)), QMessageBox), and call self._clear_sale().
         """
         if self.tblSaleItems.rowCount() == 0:
             QMessageBox.information(None, "Notice", "No item in the Sale.")
@@ -629,9 +541,7 @@ class SalePage(SalePageUI, _SaleBase):
                 connection.close()
 
     def _cancel_sale(self):
-        """
-        TODO: QMessageBox.question to confirm, then call self._clear_sale().
-        """
+        """Shows a confirmation dialog; calls self._clear_sale() if the user confirms."""
         reply = QMessageBox.question(
             self, 
             'Confirmation', 
@@ -685,8 +595,6 @@ class SalesHistoryPage(SalesHistPageUI, _SalesHistBase):
         connection = get_connection()
         cursor = connection.cursor()
 
-        # TODO: Write parameterised SQL query to fetch sales with optional filters
-        #       (date range, sale type, payment status, and order ID search).
         cursor.execute("Select Orders.OrderID, OrderDate, Orders.Type, Orders.TotalAmt,Orders.Status, Payments.Status from Orders Join Payments on Orders.OrderID = Payments.OrderID ORDER BY OrderDate DESC")
         rows = cursor.fetchall()
         connection.close()
@@ -937,10 +845,7 @@ class ProductsPage(ProductsPageUI, _ProductsBase):
         connection = get_connection()
         cursor = connection.cursor()
 
-                # TODO: Write parameterised SQL query to fetch products with optional filters
-        #       (search by barcode or name, category filter, low stock filter).
-        #       Pass the corresponding parameters tuple to cursor.execute(query, params).
-        cursor.execute("select Barcode,Name,CategoryName,CostPrice,SalePrice,StockQty,PreorderAmt,WarrantyPeriod from Products")  # ← Replace with your query
+        cursor.execute("select Barcode,Name,CategoryName,CostPrice,SalePrice,StockQty,PreorderAmt,WarrantyPeriod from Products")
         rows = cursor.fetchall()
         connection.close()
 
