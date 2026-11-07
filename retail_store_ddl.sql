@@ -115,11 +115,12 @@ CREATE TABLE Products (
 GO
 
 CREATE TABLE LoyaltyCards (
-    CardCode     VARCHAR(20)  NOT NULL,
-    CustomerID   INT          NOT NULL,
-    IssueDate    DATE         NOT NULL DEFAULT (CAST(GETDATE() AS DATE)),
-    ExpiryDate   DATE         NOT NULL,
-    Points       INT          NOT NULL DEFAULT 0,
+    CardCode      VARCHAR(20)   NOT NULL,
+    CustomerID    INT           NOT NULL,
+    IssueDate     DATE          NOT NULL DEFAULT (CAST(GETDATE() AS DATE)),
+    ExpiryDate    DATE          NOT NULL,
+    Points        INT           NOT NULL DEFAULT 0,
+    CashbackRate  DECIMAL(5,2)  NOT NULL DEFAULT 1.00,
     CONSTRAINT PK_LoyaltyCards PRIMARY KEY (CardCode),
     CONSTRAINT FK_LoyaltyCards_Customers FOREIGN KEY (CustomerID)
         REFERENCES Customers (CustomerID)

@@ -29,7 +29,7 @@ from PyQt6 import uic
 from PyQt6.QtCore import QDate
 from PyQt6.QtWidgets import (
     QApplication, QDialog, QMainWindow, QWidget,
-    QTableWidgetItem, QHeaderView, QMessageBox, QListWidgetItem
+    QTableWidgetItem, QHeaderView, QMessageBox, QListWidgetItem, QTableWidget
 )
 from PyQt6.QtCore import Qt
 
@@ -125,10 +125,39 @@ def insert_row_data(table_widget, row_index, data_list):
 
 def append_row_data(table_widget, data_list):
     """
-    Finds the bottom of the given QTableWidget and appends a new row of data.
+    Appends a new row of data, or if the product (matching barcode / column 0)
+    already exists in the table, updates its quantity (column 2) and line total (column 4)
+    using the catalog unit price from data_list[3] so discounts recalculate accurately.
     """
+    if not data_list:
+        return
+    barcode = str(data_list[0]).strip()
+    catalog_unit_price = float(data_list[3]) if len(data_list) > 3 else 0.0
+
+    for row in range(table_widget.rowCount()):
+        item = table_widget.item(row, 0)
+        if item and item.text().strip() == barcode:
+            qty_item = table_widget.item(row, 2)
+            if qty_item and len(data_list) > 2:
+                try:
+                    current_qty = int(qty_item.text())
+                    added_qty = int(data_list[2])
+                    new_qty = current_qty + added_qty
+                    qty_item.setText(str(new_qty))
+                    undiscounted_total = catalog_unit_price * new_qty
+                    if len(data_list) > 3 and table_widget.item(row, 3):
+                        table_widget.item(row, 3).setText(str(catalog_unit_price))
+                    if len(data_list) > 4 and table_widget.item(row, 4):
+                        table_widget.item(row, 4).setText(str(round(undiscounted_total, 2)))
+                        table_widget.item(row, 4).setData(Qt.ItemDataRole.UserRole, undiscounted_total)
+                    return row
+                except (ValueError, TypeError):
+                    pass
     current_rows = table_widget.rowCount()
     insert_row_data(table_widget, current_rows, data_list)
+    if len(data_list) > 4 and table_widget.item(current_rows, 4):
+        table_widget.item(current_rows, 4).setData(Qt.ItemDataRole.UserRole, float(data_list[4]))
+    return current_rows
 # ===========================================================================
 # LOGIN DIALOG  (login.ui)
 # Widgets: edEmail, edPassword, chkShowPassword, lblError, btnLogin, btnCancel
@@ -198,6 +227,10 @@ class SalePage(SalePageUI, _SaleBase):
         super().__init__(parent)
         self.setupUi(self)
         self._active_voucher = None  # Stores {'pct': float, 'categories': set()} when voucher is applied
+        self._active_Points = 0
+        self._total_amt = 0
+        self.cashback = 0
+        self.loyaltycard = None 
         self._connect_signals()
 
     def _connect_signals(self):
@@ -221,11 +254,53 @@ class SalePage(SalePageUI, _SaleBase):
         self.btnRegisterCustomer.clicked.connect(self._go_to_customer_page)
 
     def _go_to_customer_page(self):
-        if self.parent():
-            self.parent().navList.setCurrentRow(5)
+        main_window = self.window()
+        if hasattr(main_window, 'navList'):
+            main_window.navList.setCurrentRow(5)
+        else:
+            print("Error: 'navList' is not an attribute of the top-level window.")
+
+
+
     def refresh(self):
         """Called when this page becomes visible."""
         self.dteSaleDate.setDate(QDate.currentDate())
+
+    def append_row_data(self, table_widget, data_list):
+        """
+        Appends a new row of data, or if the product (matching barcode / column 0)
+        already exists in the table, updates its quantity (column 2) and line total (column 4)
+        using the catalog unit price from data_list[3] so discounts recalculate accurately.
+        """
+        if not data_list:
+            return
+        barcode = str(data_list[0]).strip()
+        catalog_unit_price = float(data_list[3]) if len(data_list) > 3 else 0.0
+
+        for row in range(table_widget.rowCount()):
+            item = table_widget.item(row, 0)
+            if item and item.text().strip() == barcode:
+                qty_item = table_widget.item(row, 2)
+                if qty_item and len(data_list) > 2:
+                    try:
+                        current_qty = int(qty_item.text())
+                        added_qty = int(data_list[2])
+                        new_qty = current_qty + added_qty
+                        qty_item.setText(str(new_qty))
+                        undiscounted_total = catalog_unit_price * new_qty
+                        if len(data_list) > 3 and table_widget.item(row, 3):
+                            table_widget.item(row, 3).setText(str(catalog_unit_price))
+                        if len(data_list) > 4 and table_widget.item(row, 4):
+                            table_widget.item(row, 4).setText(str(round(undiscounted_total, 2)))
+                            table_widget.item(row, 4).setData(Qt.ItemDataRole.UserRole, undiscounted_total)
+                        return row
+                    except (ValueError, TypeError):
+                        pass
+        current_rows = table_widget.rowCount()
+        insert_row_data(table_widget, current_rows, data_list)
+        if len(data_list) > 4 and table_widget.item(current_rows, 4):
+            table_widget.item(current_rows, 4).setData(Qt.ItemDataRole.UserRole, float(data_list[4]))
+        return current_rows
 
     def _add_item_to_sale(self):
         """
@@ -252,16 +327,16 @@ class SalePage(SalePageUI, _SaleBase):
         if check:
             connection = get_connection()
             cur = connection.cursor()
-            product_query = "SELECT Name, SalePrice, CategoryName, StockQty From Products WHERE Barcode = ?"
+            product_query = "SELECT Name, SalePrice, Categories.CategoryName, StockQty, BuyLimit From Products join Categories on Products.CategoryName = Categories.CategoryName WHERE Barcode = ?"
             cur.execute(product_query, (barcode,))
             row  = cur.fetchone()
             connection.close()
-            if row != None and int(row[3]) >= spnQty:
+            if row != None and int(row[3]) >= spnQty and (row[4] is None or int(row[4]) >= spnQty):
                 self.lblProductInfo.setVisible(False)
-                append_row_data(self.tblSaleItems,[barcode, row[0], spnQty, row[1], row[1]*spnQty])
+                self.append_row_data(self.tblSaleItems, [barcode, row[0], spnQty, row[1], row[1]*spnQty, row[2]])
                 self._recalculate_totals()
             else:
-                self.lblProductInfo.setText("Wrong Barcode or quantity exceeds Stock Quantity")
+                self.lblProductInfo.setText("Wrong Barcode, or quantity exceeds Stock Quantity or Buy Limit")
                 self.lblProductInfo.setVisible(True)
     def _remove_selected_item(self):
         """
@@ -302,6 +377,10 @@ class SalePage(SalePageUI, _SaleBase):
         self.spnPointsToRedeem.setValue(0)
         self.btnApplyPoints.setDisabled(True)
         self._active_voucher = None
+        self._active_Points = 0
+        self._total_amt = 0
+        self.cashback = 0
+        self.loyaltycard = None
     def _find_customer(self):
         """
         TODO: Write SQL query to look up customer and loyalty card details
@@ -312,16 +391,20 @@ class SalePage(SalePageUI, _SaleBase):
         LoyaltyCard = self.edCustomerSearch.text().strip()
         connection = get_connection()
         cur = connection.cursor()
-        CardLookUp = "select Concat(FirstName, ' ', LastName) as Name, (CASE WHEN GetDate() > ExpiryDate THEN 'Inactive' ELSE 'Active' END) as Status, Points from Customers join LoyaltyCards on Customers.CustomerID = LoyaltyCards.CustomerID where CardCode = ?"
-        cur.execute(CardLookUp, LoyaltyCard)
+        CardLookUp = "select Concat(FirstName, ' ', LastName) as Name, (CASE WHEN GetDate() > ExpiryDate THEN 'Inactive' ELSE 'Active' END) as Status, Points, CashbackRate from Customers join LoyaltyCards on Customers.CustomerID = LoyaltyCards.CustomerID where CardCode = ?"
+        cur.execute(CardLookUp, (LoyaltyCard,))
         row = cur.fetchone()
         if row != None:
             CustomerText = "Customer Name: " + row[0]
             LoyaltyCardText = "Card:- " + LoyaltyCard + "  Status:- " + str(row[1]) + "  Points:- " + str(row[2])
             self.lblCustomerName.setText(CustomerText)
             self.lblLoyalty.setText(LoyaltyCardText)
-            self.spnPointsToRedeem.setEnabled(True)
-            self.btnApplyPoints.setEnabled(True)
+            self.cashback = float(row.CashbackRate)
+            self.loyaltycard = LoyaltyCard
+            if str(row[1]).lower() == "active":
+                self.spnPointsToRedeem.setEnabled(True)
+                self.btnApplyPoints.setEnabled(True)
+
         else:
             self.lblCustomerName.setText("Incorrect Card")
     def _apply_points(self):
@@ -337,9 +420,10 @@ class SalePage(SalePageUI, _SaleBase):
         loyalty_text = self.lblLoyalty.text()
         max_val = int(loyalty_text[ind+9:])
         if (val <= max_val):
-            currency = val/100.0
+            currency = val * (self.cashback / 100)
             self.lblPointsValue.setText(str(val) + " Points" + " = " + "Rs." + str(currency))
-
+            self._active_Points = currency 
+            self._recalculate_totals()
     def _apply_voucher(self):
         """
         TODO: Apply Category-Level Voucher Discount
@@ -354,7 +438,45 @@ class SalePage(SalePageUI, _SaleBase):
         7. Display feedback in lblDiscountInfo (e.g. f"{pct}% discount on eligible categories applied!").
         8. Call self._recalculate_totals() to calculate discount on eligible items.
         """
-        pass
+        code = self.edVoucher.text().strip()
+        if code == "":
+            self.lblDiscountInfo.setText("No Voucher Code Added.")
+            self._active_voucher = None
+            self._recalculate_totals()
+        else:
+            connection = get_connection()
+            cur = connection.cursor()
+            cur.execute("Select * from Discounts where VoucherCode = ? and EndDate >= GETDATE() and StartDate <= GETDATE()", (code,))
+            row = cur.fetchone()
+            cur.close()
+            connection.close()
+            if row == None:
+                self.lblDiscountInfo.setText("Invalid Voucher Code")
+                self._active_voucher = None
+                self._recalculate_totals()
+            else:
+                MinOrderAmt = row[5]
+                DiscountPercentage = row[4]
+                ind = self.lblSubtotal.text().find("Rs.")
+                subtotal = float(self.lblSubtotal.text()[ind+3:])
+                if MinOrderAmt <= subtotal:
+                    connection = get_connection()
+                    cur = connection.cursor()
+                    cur.execute("Select CategoryName, MaxOrderAmt from Discounts join CategoryDiscounts on Discounts.DiscountID = CategoryDiscounts.DiscountID where VoucherCode = ?", (code,))
+                    categories = cur.fetchall()
+                    categories_set = set()
+                    max_discount = float('inf')
+                    for i in categories:
+                        categories_set.add(i.CategoryName)
+                        if i.MaxOrderAmt is not None:
+                            max_discount = float(i.MaxOrderAmt)
+                    self._active_voucher = {'pct': DiscountPercentage, 'categories': categories_set, 'MaxDiscount' : max_discount}
+                    self.lblDiscountInfo.setText(f"{DiscountPercentage}% discount on eligible categories applied!")
+                    self._recalculate_totals()
+                else:
+                    self.lblDiscountInfo.setText("Order Amount Too Low for Voucher")
+
+
 
     def _recalculate_totals(self):
         """
@@ -371,8 +493,58 @@ class SalePage(SalePageUI, _SaleBase):
         5. Final total = subtotal - total_voucher_discount - points_discount + tax.
         6. Update labels: lblSubtotal, lblDiscountAmt, lblPointsAmt, lblTax, lblTotal.
         """
-        pass
+        subtotal = 0
+        discount = 0
+        total_tax = 0
+        discounted_subtotal = 0
+        for rows in range(self.tblSaleItems.rowCount()):
+            for cols in range(self.tblSaleItems.columnCount()):
+                if cols == 0:
+                    barcode = self.tblSaleItems.item(rows,cols).text()
+                if cols == 2:
+                    qty = int(self.tblSaleItems.item(rows,cols).text())
+                if cols == 4:
+                    orig = self.tblSaleItems.item(rows,cols).data(Qt.ItemDataRole.UserRole)
+                    if orig is not None:
+                        price = float(orig)
+                    else:
+                        price = float(self.tblSaleItems.item(rows,cols).text())
+                    new_price = price
+                    subtotal += price
+                if cols == 5:
+                    cat = self.tblSaleItems.item(rows,cols).text()
+                    if self._active_voucher != None:
+                        max_discount = float(self._active_voucher.get('MaxDiscount', float('inf')))
+                        if cat in self._active_voucher['categories'] and discount < max_discount:
+                            full_discount = price * (float(self._active_voucher['pct']) / 100)
+                            remaining_cap = max_discount - discount
+                            item_discount = min(full_discount, remaining_cap)
+                            discount += item_discount
+                            new_price = price - item_discount
+                    unit_price = QTableWidgetItem(str(round(new_price/qty, 2)))   
+                    q_new_price = QTableWidgetItem(str(round(new_price, 2)))     
+                    q_new_price.setData(Qt.ItemDataRole.UserRole, price)
+                    self.tblSaleItems.setItem(rows, 3, unit_price)
+                    self.tblSaleItems.setItem(rows, 4, q_new_price)
+                    discounted_subtotal += new_price 
+                    connection = get_connection()
+                    cur = connection.cursor()
+                    tax_rate = float(cur.execute('Select TaxRate from Categories join Products on Products.CategoryName = Categories.CategoryName where Barcode = ?', (barcode,)).fetchone().TaxRate)
+                    connection.close()
+                    total_tax += (tax_rate / 100) * new_price
+        if self._active_voucher != None:
+            if self._active_voucher['MaxDiscount'] < discount:
+                discount = self._active_voucher['MaxDiscount']
+        total = discounted_subtotal + float(total_tax) - self._active_Points
+        self._total_amt = total
+        self.lblSubtotal.setText("Rs " + str(subtotal))
+        self.lblDiscountAmt.setText("- Rs " + str(discount))
+        self.lblPointsAmt.setText("- Rs" + str(self._active_Points))
+        self.lblTax.setText("Rs " + str(total_tax))
+        self.lblTotal.setText("Rs " + str(total))
 
+
+            
     def _complete_sale(self):
         """
         TODO: MT1 — Complete Sale (In-Store Channel)
@@ -417,13 +589,60 @@ class SalePage(SalePageUI, _SaleBase):
            - Any failure rolls back (connection.rollback()), so no order exists without its lines, payment, transaction and stock change.
            - On success: connection.commit(), show confirmation (lblSaleId.setText(str(order_id)), QMessageBox), and call self._clear_sale().
         """
-        pass
+        if self.tblSaleItems.rowCount() == 0:
+            QMessageBox.information(None, "Notice", "No item in the Sale.")
+        else:
+            connection = get_connection()
+            connection.autocommit = False
+            cursor = connection.cursor()
+            try:
+                cursor.execute("INSERT INTO Orders (OrderDate, Status, TotalAmt, Type) OUTPUT inserted.OrderID VALUES (GETDATE(),'Completed',?,'In-Store')", (self._total_amt,))
+                new_order_id = cursor.fetchone()[0]
+                for rows in range(self.tblSaleItems.rowCount()):  
+                    barcode = str(self.tblSaleItems.item(rows,0).text())   
+                    qty = int(self.tblSaleItems.item(rows,2).text())
+                    pricepaid = float(self.tblSaleItems.item(rows,4).text())           
+                    cursor.execute("INSERT INTO OrderItems (OrderID, Barcode, Quantity, PricePaid) VALUES (?,?,?,?)", (new_order_id,barcode,qty, pricepaid))
+                    cursor.execute("UPDATE Products SET StockQty -= ? WHERE Barcode = ?", (qty,barcode))
+                p_type = str(self.cmbPaymentType.currentText()).strip()
+                cursor.execute("INSERT INTO Payments (OrderID, Amount, Type, Status) VALUES (?,?,?,'Completed')",(new_order_id,self._total_amt,p_type))
+                cursor.execute("INSERT INTO Transactions (OrderID, TransactionDate, Type, Amount) VALUES (?,GETDATE(),'Sale',?)", (new_order_id,self._total_amt))
+                if self.loyaltycard != None and self.cashback > 0:
+                    earned_points = int(self._total_amt * (self.cashback / 100))
+                    redeemed_points = int(self.spnPointsToRedeem.value())
+                    cursor.execute("UPDATE LoyaltyCards SET Points = Points + ? - ? WHERE CardCode = ?", (earned_points, redeemed_points, self.loyaltycard))
+                connection.commit()
+                self.lblSaleId.setText(str(new_order_id))
+                QMessageBox.information(None, "Notice", f"Sale Successful! Order ID: {new_order_id}")   
+                print("Transaction committed successfully!")
+                self._clear_sale()
+
+            except Exception as e:
+                # 4. If ANY error occurs, roll back all changes in this block
+                connection.rollback()
+                print(f"Transaction failed and rolled back. Error: {e}")
+                raise
+
+            finally:
+                # 5. Always clean up and close your connections
+                cursor.close()
+                connection.close()
 
     def _cancel_sale(self):
         """
         TODO: QMessageBox.question to confirm, then call self._clear_sale().
         """
-        pass
+        reply = QMessageBox.question(
+            self, 
+            'Confirmation', 
+            'Are you sure you want to cancel the sale?',
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, 
+            QMessageBox.StandardButton.No
+        )
+
+        # Handle the user's selection
+        if reply == QMessageBox.StandardButton.Yes:
+            self._clear_sale()
 
 
 # ===========================================================================
@@ -983,7 +1202,7 @@ class CatalogRulesPage(CatalogRulesPageUI, _CatalogBase):
 #          lblCustomerId, edFirstName, edLastName, edContact, lblRegDate,
 #          grpOnline (checkable): edEmail, edPassword,
 #          grpLoyalty (checkable): lblCardCode, lblIssueDate, dteExpiry,
-#                                  lblPoints, lblCardStatus,
+#                                  lblPoints, lblCardStatus, dspCashbackRate,
 #          btnNew, btnDelete, btnSave
 # ===========================================================================
 
@@ -1027,12 +1246,13 @@ class CustomersPage(CustomersPageUI, _CustomersBase):
         Read CustomerID from tblCustomers column 0.
         Fill: lblCustomerId, edFirstName, edLastName, edContact, lblRegDate.
         Write SQL query to fetch CustomerEmail from Customers and fill edEmail.
-        Write SQL query to fetch LoyaltyCards details for CustomerID and fill card fields.
+        Write SQL query to fetch LoyaltyCards details for CustomerID and fill card fields
+        (lblCardCode, lblIssueDate, dteExpiry, lblPoints, lblCardStatus, dspCashbackRate).
         """
         pass
 
     def _new_customer(self):
-        """TODO: Clear all customer form fields. Uncheck grpOnline and grpLoyalty."""
+        """TODO: Clear all customer form fields. Reset dspCashbackRate to 1.0. Uncheck grpOnline and grpLoyalty."""
         pass
 
     def _delete_customer(self):
@@ -1060,7 +1280,7 @@ class CustomersPage(CustomersPageUI, _CustomersBase):
             (update PasswordHash only if new password was provided).
 
         If grpLoyalty.isChecked() and customer has no card yet:
-            Write SQL query to INSERT new loyalty card record.
+            Write SQL query to INSERT new loyalty card record (including CashbackRate = dspCashbackRate.value()).
         Refresh table.
         """
         pass
