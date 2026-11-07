@@ -687,7 +687,7 @@ class SalesHistoryPage(SalesHistPageUI, _SalesHistBase):
 
         # TODO: Write parameterised SQL query to fetch sales with optional filters
         #       (date range, sale type, payment status, and order ID search).
-        cursor.execute("SELECT TOP 0 1, 2, 3, 4, 5, 6")  # ← Replace with your query
+        cursor.execute("Select Orders.OrderID, OrderDate, Orders.Type, Orders.TotalAmt,Orders.Status, Payments.Status from Orders Join Payments on Orders.OrderID = Payments.OrderID ORDER BY OrderDate DESC")
         rows = cursor.fetchall()
         connection.close()
 
@@ -940,7 +940,7 @@ class ProductsPage(ProductsPageUI, _ProductsBase):
                 # TODO: Write parameterised SQL query to fetch products with optional filters
         #       (search by barcode or name, category filter, low stock filter).
         #       Pass the corresponding parameters tuple to cursor.execute(query, params).
-        cursor.execute("SELECT TOP 0 1, 2, 3, 4, 5, 6, 7, 8")  # ← Replace with your query
+        cursor.execute("select Barcode,Name,CategoryName,CostPrice,SalePrice,StockQty,PreorderAmt,WarrantyPeriod from Products")  # ← Replace with your query
         rows = cursor.fetchall()
         connection.close()
 
