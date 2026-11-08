@@ -219,3 +219,6 @@ CREATE TABLE CategoryDiscounts (
         REFERENCES Discounts (DiscountID) ON DELETE CASCADE
 );
 GO
+
+ALTER TABLE OrderItems
+ADD ReturnQty INT NOT NULL DEFAULT 0;

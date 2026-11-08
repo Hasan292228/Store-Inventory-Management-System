@@ -64,12 +64,16 @@ def get_connection() -> pyodbc.Connection:
     Returns an open connection to RetailStoreDB via Windows Authentication.
     Always call connection.close() when done.
     """
-    return pyodbc.connect(
-        "DRIVER={ODBC Driver 17 for SQL Server};"
-        "SERVER=.\\SQLEXPRESS;"
-        "DATABASE=RetailStoreDB;"
+    connection_string = (
+        "Driver={ODBC Driver 18 for SQL Server};"
+        "Server=localhost;"
+        "Database=RetailStoreDB;"
         "Trusted_Connection=yes;"
+        "Encrypt=yes;"                  
+        "TrustServerCertificate=yes;"   
     )
+
+    return pyodbc.connect(connection_string)
 
 
 # ===========================================================================
@@ -298,27 +302,51 @@ class SalePage(SalePageUI, _SaleBase):
     def _add_item_to_sale(self):
         """
         Adds a product to tblSaleItems by barcode lookup.
-        Validates barcode, quantity, stock availability, and buy limit.
-        Inserts a row into tblSaleItems and calls self._recalculate_totals().
+        Validates barcode, proposed total quantity, stock availability, and buy limit.
         """
         barcode = self.edBarcode.text().strip()
         spnQty = int(self.spnQty.value())
-        check = False
-        check = barcode != "" and spnQty > 0
-        if check:
+        
+        if barcode != "" and spnQty > 0:
+            # 1. First, check if the item is already in the cart and get its current quantity
+            current_cart_qty = 0
+            for row_idx in range(self.tblSaleItems.rowCount()):
+                if self.tblSaleItems.item(row_idx, 0).text().strip() == barcode:
+                    current_cart_qty = int(self.tblSaleItems.item(row_idx, 2).text())
+                    break
+            
+            # The total amount they are trying to buy
+            proposed_qty = current_cart_qty + spnQty
+
+            # 2. Fetch the limits from the database
             connection = get_connection()
             cur = connection.cursor()
-            product_query = "SELECT Name, SalePrice, Categories.CategoryName, StockQty, BuyLimit From Products join Categories on Products.CategoryName = Categories.CategoryName WHERE Barcode = ?"
+            product_query = """
+                SELECT p.Name, p.SalePrice, c.CategoryName, p.StockQty, c.BuyLimit 
+                FROM Products p 
+                JOIN Categories c ON p.CategoryName = c.CategoryName 
+                WHERE p.Barcode = ?
+            """
             cur.execute(product_query, (barcode,))
-            row  = cur.fetchone()
+            row = cur.fetchone()
             connection.close()
-            if row != None and int(row[3]) >= spnQty and (row[4] is None or int(row[4]) >= spnQty):
-                self.lblProductInfo.setVisible(False)
-                self.append_row_data(self.tblSaleItems, [barcode, row[0], spnQty, row[1], row[1]*spnQty, row[2]])
-                self._recalculate_totals()
+
+            # 3. Validate the PROPOSED quantity against Stock and BuyLimit
+            if row != None:
+                stock_qty = int(row[3])
+                buy_limit = row[4]
+                
+                if stock_qty >= proposed_qty and (buy_limit is None or int(buy_limit) >= proposed_qty):
+                    self.lblProductInfo.setVisible(False)
+                    self.append_row_data(self.tblSaleItems, [barcode, row[0], spnQty, row[1], row[1]*spnQty, row[2]])
+                    self._recalculate_totals()
+                else:
+                    self.lblProductInfo.setText(f"Limit Reached! Stock: {stock_qty}, Buy Limit: {buy_limit if buy_limit else 'None'}")
+                    self.lblProductInfo.setVisible(True)
             else:
-                self.lblProductInfo.setText("Wrong Barcode, or quantity exceeds Stock Quantity or Buy Limit")
+                self.lblProductInfo.setText("Wrong Barcode")
                 self.lblProductInfo.setVisible(True)
+
     def _remove_selected_item(self):
         """Removes the currently selected row from tblSaleItems and recalculates totals."""
         row = self.tblSaleItems.currentRow()
@@ -389,6 +417,7 @@ class SalePage(SalePageUI, _SaleBase):
             self.lblPointsValue.setText(str(val) + " Points" + " = " + "Rs." + str(currency))
             self._active_Points = currency 
             self._recalculate_totals()
+
     def _apply_voucher(self):
         """
         Looks up the voucher code in the Discounts table, validates it against
@@ -428,72 +457,82 @@ class SalePage(SalePageUI, _SaleBase):
                         categories_set.add(i.CategoryName)
                         if i.MaxOrderAmt is not None:
                             max_discount = float(i.MaxOrderAmt)
-                    self._active_voucher = {'pct': DiscountPercentage, 'categories': categories_set, 'MaxDiscount' : max_discount}
+                    self._active_voucher = {'pct': DiscountPercentage, 'categories': categories_set, 'MaxDiscount' : max_discount, 'MinOrderAmt': MinOrderAmt}
                     self.lblDiscountInfo.setText(f"{DiscountPercentage}% discount on eligible categories applied!")
                     self._recalculate_totals()
                 else:
                     self.lblDiscountInfo.setText("Order Amount Too Low for Voucher")
 
-
-
     def _recalculate_totals(self):
         """
-        Recalculates and updates all totals in the sale summary.
-        Applies category-level voucher discounts (capped at MaxDiscount) per item,
-        subtracts redeemed points, adds per-category tax, and updates
-        lblSubtotal, lblDiscountAmt, lblPointsAmt, lblTax, and lblTotal.
+        Recalculates totals, continuously validates voucher minimums, 
+        and prevents negative final totals.
         """
         subtotal = 0
         discount = 0
         total_tax = 0
         discounted_subtotal = 0
+
+        # 1. Calculate base subtotal first
         for rows in range(self.tblSaleItems.rowCount()):
             for cols in range(self.tblSaleItems.columnCount()):
-                if cols == 0:
-                    barcode = self.tblSaleItems.item(rows,cols).text()
-                if cols == 2:
-                    qty = int(self.tblSaleItems.item(rows,cols).text())
                 if cols == 4:
-                    orig = self.tblSaleItems.item(rows,cols).data(Qt.ItemDataRole.UserRole)
-                    if orig is not None:
-                        price = float(orig)
-                    else:
-                        price = float(self.tblSaleItems.item(rows,cols).text())
-                    new_price = price
+                    orig = self.tblSaleItems.item(rows, cols).data(Qt.ItemDataRole.UserRole)
+                    price = float(orig) if orig is not None else float(self.tblSaleItems.item(rows, cols).text())
                     subtotal += price
-                if cols == 5:
-                    cat = self.tblSaleItems.item(rows,cols).text()
-                    if self._active_voucher != None:
-                        max_discount = float(self._active_voucher.get('MaxDiscount', float('inf')))
-                        if cat in self._active_voucher['categories'] and discount < max_discount:
-                            full_discount = price * (float(self._active_voucher['pct']) / 100)
-                            remaining_cap = max_discount - discount
-                            item_discount = min(full_discount, remaining_cap)
-                            discount += item_discount
-                            new_price = price - item_discount
-                    unit_price = QTableWidgetItem(str(round(new_price/qty, 2)))   
-                    q_new_price = QTableWidgetItem(str(round(new_price, 2)))     
-                    q_new_price.setData(Qt.ItemDataRole.UserRole, price)
-                    self.tblSaleItems.setItem(rows, 3, unit_price)
-                    self.tblSaleItems.setItem(rows, 4, q_new_price)
-                    discounted_subtotal += new_price 
-                    connection = get_connection()
-                    cur = connection.cursor()
-                    tax_rate = float(cur.execute('Select TaxRate from Categories join Products on Products.CategoryName = Categories.CategoryName where Barcode = ?', (barcode,)).fetchone().TaxRate)
-                    connection.close()
-                    total_tax += (tax_rate / 100) * new_price
-        if self._active_voucher != None:
-            if self._active_voucher['MaxDiscount'] < discount:
-                discount = self._active_voucher['MaxDiscount']
+
+        # 2. Re-verify Voucher Minimum Amount dynamically
+        if self._active_voucher is not None:
+            if subtotal < self._active_voucher['MinOrderAmt']:
+                self._active_voucher = None
+                self.lblDiscountInfo.setText("Voucher removed (Subtotal dropped below minimum).")
+
+        # 3. Apply Discounts and Tax per item
+        for rows in range(self.tblSaleItems.rowCount()):
+            barcode = self.tblSaleItems.item(rows, 0).text()
+            qty = int(self.tblSaleItems.item(rows, 2).text())
+            cat = self.tblSaleItems.item(rows, 5).text()
+            
+            orig = self.tblSaleItems.item(rows, 4).data(Qt.ItemDataRole.UserRole)
+            price = float(orig) if orig is not None else float(self.tblSaleItems.item(rows, 4).text())
+            new_price = price
+
+            if self._active_voucher is not None:
+                max_discount = float(self._active_voucher.get('MaxDiscount', float('inf')))
+                if cat in self._active_voucher['categories'] and discount < max_discount:
+                    full_discount = price * (float(self._active_voucher['pct']) / 100)
+                    remaining_cap = max_discount - discount
+                    item_discount = min(full_discount, remaining_cap)
+                    discount += item_discount
+                    new_price = price - item_discount
+
+            unit_price = QTableWidgetItem(str(round(new_price/qty, 2)))   
+            q_new_price = QTableWidgetItem(str(round(new_price, 2)))     
+            q_new_price.setData(Qt.ItemDataRole.UserRole, price)
+            self.tblSaleItems.setItem(rows, 3, unit_price)
+            self.tblSaleItems.setItem(rows, 4, q_new_price)
+            
+            discounted_subtotal += new_price 
+            
+            connection = get_connection()
+            cur = connection.cursor()
+            tax_rate = float(cur.execute('SELECT TaxRate FROM Categories JOIN Products ON Products.CategoryName = Categories.CategoryName WHERE Barcode = ?', (barcode,)).fetchone().TaxRate)
+            connection.close()
+            total_tax += (tax_rate / 100) * new_price
+
+        # 4. Final Totals and Negative Value Prevention
         total = discounted_subtotal + float(total_tax) - self._active_Points
+        
+        # Clamp total to 0 to prevent negative sales
+        if total < 0:
+            total = 0.0
+
         self._total_amt = total
-        self.lblSubtotal.setText("Rs " + str(subtotal))
-        self.lblDiscountAmt.setText("- Rs " + str(discount))
-        self.lblPointsAmt.setText("- Rs" + str(self._active_Points))
-        self.lblTax.setText("Rs " + str(total_tax))
-        self.lblTotal.setText("Rs " + str(total))
-
-
+        self.lblSubtotal.setText(f"Rs {subtotal:.2f}")
+        self.lblDiscountAmt.setText(f"- Rs {discount:.2f}")
+        self.lblPointsAmt.setText(f"- Rs {self._active_Points:.2f}")
+        self.lblTax.setText(f"Rs {total_tax:.2f}")
+        self.lblTotal.setText(f"Rs {total:.2f}")
             
     def _complete_sale(self):
         """
@@ -858,9 +897,8 @@ class RefundsPage(RefundsPageUI, _RefundsBase):
         self._connect_signals()
 
     def _connect_signals(self):
-        # TODO: Connect btnLookupSale.clicked  → self._lookup_sale
-        # TODO: Connect btnIssueRefund.clicked → self._issue_refund
-        pass
+        self.btnLookupSale.clicked.connect(self._lookup_sale)
+        self.btnIssueRefund.clicked.connect(self._issue_refund)
 
     def refresh(self):
         self.populate_refund_history()
@@ -875,7 +913,22 @@ class RefundsPage(RefundsPageUI, _RefundsBase):
 
         # TODO: Write SQL query to fetch refund transactions history
         #       with product details and quantities.
-        cursor.execute("SELECT TOP 0 1, 2, 3, 4, 5, 6")  # ← Replace with your query
+        query = """
+            SELECT 
+                t.TransactionID, 
+                CAST(t.TransactionDate AS DATE) AS Date, 
+                t.OrderID, 
+                p.Name AS Product, 
+                oi.ReturnQty, 
+                t.Amount
+            FROM Transactions t
+            JOIN Orders o ON t.OrderID = o.OrderID
+            JOIN OrderItems oi ON o.OrderID = oi.OrderID
+            JOIN Products p ON oi.Barcode = p.Barcode
+            WHERE t.Type = 'Refund' AND ISNULL(oi.ReturnQty, 0) > 0
+            ORDER BY t.TransactionDate DESC, t.TransactionID DESC
+        """
+        cursor.execute(query)
         rows = cursor.fetchall()
         connection.close()
 
@@ -883,66 +936,179 @@ class RefundsPage(RefundsPageUI, _RefundsBase):
 
     def _lookup_sale(self):
         """
-        TODO: MT3 (Step 1) — Load Sale & Return Eligibility
-        Screen: Refunds → Find sale / Look up.
-        Entities: Orders, OrderItems, Categories, Transactions (read).
-
-        1. Validate:
-           - edSaleId must not be empty.
-           - Write SQL query to verify OrderID exists in Orders table.
-
-        2. Load Order Details:
-           - Fetch OrderDate and TotalAmt for the OrderID and update lblSaleSummary.
-
-        3. Load Line Items & Calculate Return Eligibility:
-           - For each line item in OrderItems for this OrderID:
-               * Fetch Barcode, Product Name, Quantity (Qty Sold), and PricePaid.
-               * Fetch Category.ReturnPeriod for the item's category.
-               * Calculate Already Returned = SUM(ReturnQty) from prior Transactions (Type = 'Refund')
-                 for this OrderID and Barcode.
-               * Calculate Return Eligibility:
-                 'Within Period' = 'Yes' if (OrderDate + ReturnPeriod days >= today), else 'No'.
-           - Populate tblReturnItems with columns:
-             Barcode | Product | Qty Sold | Already Returned | Return Qty (default 0) | Price Paid | Within Return Period
+        MT3 (Step 1) — Load Sale & Return Eligibility
         """
-        pass
+        order_id_str = self.edSaleId.text().strip()
+        if not order_id_str:
+            QMessageBox.warning(self, "Validation Error", "Please enter a Sale ID.")
+            return
+
+        try:
+            order_id = int(order_id_str)
+        except ValueError:
+            QMessageBox.warning(self, "Validation Error", "Sale ID must be a numeric value.")
+            return
+
+        connection = get_connection()
+        cursor = connection.cursor()
+
+        # 1 & 2. Verify OrderID and Load Order Details
+        cursor.execute("SELECT OrderDate, TotalAmt, Status FROM Orders WHERE OrderID = ?", (order_id,))
+        order_row = cursor.fetchone()
+        if not order_row:
+            QMessageBox.warning(self, "Not Found", "Sale ID not found in the database.")
+            connection.close()
+            return
+
+        order_date = order_row.OrderDate
+        total_amt = float(order_row.TotalAmt)
+        self.lblSaleSummary.setText(f"Date: {order_date} | Total: Rs. {total_amt:.2f} | Status: {order_row.Status}")
+
+        # 3. Load Line Items & Calculate Return Eligibility
+        # Assuming we track Already Returned inside OrderItems to keep the ERD clean
+        query = """
+            SELECT 
+                oi.Barcode, 
+                p.Name, 
+                oi.Quantity AS QtySold, 
+                ISNULL(oi.ReturnQty, 0) AS AlreadyReturned,
+                oi.PricePaid, 
+                ISNULL(c.ReturnPeriod, 0) AS ReturnPeriod
+            FROM OrderItems oi
+            JOIN Products p ON oi.Barcode = p.Barcode
+            JOIN Categories c ON p.CategoryName = c.CategoryName
+            WHERE oi.OrderID = ?
+        """
+        cursor.execute(query, (order_id,))
+        items = cursor.fetchall()
+        connection.close()
+
+        self.tblReturnItems.setRowCount(0)
+        from datetime import date
+        import datetime
+        today = date.today()
+        
+        # Format the order date for math
+        if isinstance(order_date, str):
+            o_date = datetime.datetime.strptime(order_date[:10], "%Y-%m-%d").date()
+        elif isinstance(order_date, datetime.datetime):
+            o_date = order_date.date()
+        else:
+            o_date = order_date
+
+        for row_idx, item in enumerate(items):
+            # 1. Calculate days since order
+            days_since_order = (today - o_date).days
+            
+            # 2. Force the database ReturnPeriod into an integer safely
+            try:
+                allowed_days = int(item.ReturnPeriod)
+            except (ValueError, TypeError):
+                allowed_days = 0
+                
+            # 3. If it's 0 days old, or less than the allowed days, it's valid
+            # (We also allow negative days in case of minor timezone mismatches)
+            if days_since_order <= allowed_days:
+                within_period = "Yes"
+            else:
+                within_period = "No"
+            
+            # Columns: Barcode | Product | Qty Sold | Already Returned | Return Qty | Price Paid | Within Return Period
+            insert_row_data(self.tblReturnItems, row_idx, [
+                item.Barcode, 
+                item.Name, 
+                item.QtySold, 
+                item.AlreadyReturned, 
+                0,  # Default Return Qty to 0
+                float(item.PricePaid), 
+                within_period
+            ])
 
     def _issue_refund(self):
         """
-        TODO: MT3 — Issue Refund
-        Screen: Refunds → Issue refund.
-        Entities: Transactions, Products (written); Orders, OrderItems, Categories (read).
-
-        1. Validate:
-           - At least one item in tblReturnItems must have Return Qty > 0.
-           - For each line item with Return Qty > 0:
-               * Validate: 0 < ReturnQty <= (Qty Sold - Already Returned).
-               * Validate: Item is within return period ('Within Return Period' == 'Yes').
-                 Items past their return period cannot be refunded.
-
-        2. Calculate Refund Amount:
-           - For each line item being refunded:
-               Line Amount = PricePaid * (ReturnQty / Qty Sold).
-           - Compute Total Refund Amount = sum of line refund amounts.
-           - Update lblRefundTotal with the calculated total refund amount.
-
-        3. Insert (in a transaction):
-           - Begin transaction: connection.autocommit = False
-           - Transactions: Write SQL query with parameters to INSERT refund transaction with Amount:
-             (OrderID, TransactionDate = SYSDATETIME(), Type = 'Refund', Amount = total_refund_amount).
-           - Retrieve the newly generated TransactionID (SCOPE_IDENTITY()) and display in lblRefundId.
-
-        4. Update:
-           - Products: For each refunded item, write SQL query with parameters to restore stock:
-             StockQty += ReturnQty where Barcode = line.Barcode.
-
-        5. Commit & Rollback:
-           - All-or-nothing: Wrap all steps in a try/except block.
-           - If any validation or database operation fails, execute connection.rollback()
-             so a failed line means nothing is refunded and no stock changes take place.
-           - On success: connection.commit(), show QMessageBox.information(), and call self.populate_refund_history().
+        MT3 — Issue Refund with Transaction Ledger integration
         """
-        pass
+        # 1. Validate the table has data
+        if self.tblReturnItems.rowCount() == 0:
+            QMessageBox.warning(self, "Error", "No items loaded for refund. Please look up a sale first.")
+            return
+
+        order_id = int(self.edSaleId.text().strip())
+        refund_items = []
+        total_refund_amount = 0.0
+
+        for r in range(self.tblReturnItems.rowCount()):
+            barcode = self.tblReturnItems.item(r, 0).text()
+            qty_sold = int(self.tblReturnItems.item(r, 2).text())
+            already_returned = int(self.tblReturnItems.item(r, 3).text())
+            
+            # Safely parse the user-editable Return Qty column
+            try:
+                return_qty = int(self.tblReturnItems.item(r, 4).text())
+            except ValueError:
+                return_qty = 0
+
+            price_paid = float(self.tblReturnItems.item(r, 5).text())
+            within_period = self.tblReturnItems.item(r, 6).text()
+
+            # 2. Validate constraints and Calculate Amount
+            if return_qty > 0:
+                if return_qty > (qty_sold - already_returned):
+                    QMessageBox.warning(self, "Validation Error", f"Return quantity for {barcode} exceeds eligible amount.")
+                    return
+                if within_period != "Yes":
+                    QMessageBox.warning(self, "Validation Error", f"Item {barcode} is past its allowed return period.")
+                    return
+                
+                # Pro-rata calculation of the refund amount
+                line_amount = price_paid * (return_qty / qty_sold)
+                total_refund_amount += line_amount
+                refund_items.append((barcode, return_qty, line_amount))
+
+        if not refund_items:
+            QMessageBox.warning(self, "Notice", "All Return Qty values are 0. Nothing to refund.")
+            return
+        
+        self.lblRefundTotal.setText(f"Rs. {total_refund_amount:.2f}")
+
+        # 3. Database Execution
+        connection = get_connection()
+        connection.autocommit = False
+        cursor = connection.cursor()
+
+        try:
+            # Step A: Log the ledger transaction
+            cursor.execute(
+                "INSERT INTO Transactions (OrderID, TransactionDate, Type, Amount) OUTPUT inserted.TransactionID VALUES (?, GETDATE(), 'Refund', ?)",
+                (order_id, total_refund_amount)
+            )
+            new_txn_id = cursor.fetchone()[0]
+            self.lblRefundId.setText(str(new_txn_id))
+
+            # Step B: Restore Inventory and update OrderItems tracker
+            for barcode, ret_qty, _ in refund_items:
+                cursor.execute("UPDATE Products SET StockQty = StockQty + ? WHERE Barcode = ?", (ret_qty, barcode))
+                
+                # We update ReturnQty in OrderItems so it blocks future double-refunds
+                cursor.execute(
+                    "UPDATE OrderItems SET ReturnQty = ISNULL(ReturnQty, 0) + ? WHERE OrderID = ? AND Barcode = ?", 
+                    (ret_qty, order_id, barcode)
+                )
+
+            # 5. Commit
+            connection.commit()
+            QMessageBox.information(self, "Success", f"Refund issued successfully!\nTransaction ID: {new_txn_id}\nTotal Refund: Rs. {total_refund_amount:.2f}")
+            
+            # Refresh both the table and the UI history
+            self.populate_refund_history()
+            self._lookup_sale() 
+
+        except Exception as e:
+            # 5. Rollback
+            connection.rollback()
+            QMessageBox.critical(self, "Database Error", f"Failed to issue refund. No changes were made.\n\nError: {str(e)}")
+        finally:
+            connection.close()
 
 
 # ===========================================================================
@@ -1145,147 +1311,297 @@ class CatalogRulesPage(CatalogRulesPageUI, _CatalogBase):
 
     def _connect_signals(self):
         # Categories tab
-        # TODO: Connect tblCategories.itemSelectionChanged → self._load_category_form
-        # TODO: Connect btnCatNew.clicked                  → self._new_category
-        # TODO: Connect btnCatDelete.clicked               → self._delete_category
-        # TODO: Connect btnCatSave.clicked                 → self._save_category
+        self.tblCategories.itemSelectionChanged.connect(self._load_category_form)
+        self.btnCatNew.clicked.connect(self._new_category)
+        self.btnCatDelete.clicked.connect(self._delete_category)
+        self.btnCatSave.clicked.connect(self._save_category)
+        
         # Discounts tab
-        # TODO: Connect tblDiscounts.itemSelectionChanged  → self._load_discount_form
-        # TODO: Connect btnDiscNew.clicked                 → self._new_discount
-        # TODO: Connect btnDiscDelete.clicked              → self._delete_discount
-        # TODO: Connect btnDiscSave.clicked                → self._save_discount
-        pass
+        self.tblDiscounts.itemSelectionChanged.connect(self._load_discount_form)
+        self.btnDiscNew.clicked.connect(self._new_discount)
+        self.btnDiscDelete.clicked.connect(self._delete_discount)
+        self.btnDiscSave.clicked.connect(self._save_discount)
 
     def refresh(self):
         self.populate_categories_table()
         self.populate_discounts_table()
+        self._populate_category_list()
 
     def populate_categories_table(self):
-        """
-        Fills tblCategories from Categories.
-        Columns: Category | Return Period (days) | Tax Rate (%) | Buy Limit
-        """
         connection = get_connection()
         cursor = connection.cursor()
-
-        # TODO: Write SQL query to fetch all categories.
-        cursor.execute("SELECT TOP 0 1, 2, 3, 4")  # ← Replace with your query
+        cursor.execute("SELECT CategoryName, ReturnPeriod, TaxRate, ISNULL(BuyLimit, 0) FROM Categories")
         rows = cursor.fetchall()
         connection.close()
-
         _fill_table(self.tblCategories, rows, stretch_col=0)
 
     def populate_discounts_table(self):
-        """
-        Fills tblDiscounts from Discounts.
-        Columns: ID | Name | Voucher | % | Start | End | Min Order | Max Order
-        """
         connection = get_connection()
         cursor = connection.cursor()
-
-        # TODO: Write SQL query to fetch all discounts.
-        cursor.execute("SELECT TOP 0 1, 2, 3, 4, 5, 6, 7, 8")  # ← Replace with your query
+        cursor.execute("""
+            SELECT DiscountID, Name, ISNULL(VoucherCode, '-'), DiscountPercentage, 
+                   StartDate, EndDate, MinOrderAmt, ISNULL(MaxOrderAmt, 0)
+            FROM Discounts
+        """)
         rows = cursor.fetchall()
         connection.close()
-
         _fill_table(self.tblDiscounts, rows, stretch_col=1)
 
+    def _populate_category_list(self):
+        """Loads available categories into the checklist for discounts."""
+        connection = get_connection()
+        cursor = connection.cursor()
+        cursor.execute("SELECT CategoryName FROM Categories ORDER BY CategoryName")
+        categories = [row[0] for row in cursor.fetchall()]
+        connection.close()
+
+        self.lstCategories.clear()
+        for cat in categories:
+            item = QListWidgetItem(cat)
+            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            item.setCheckState(Qt.CheckState.Unchecked)
+            self.lstCategories.addItem(item)
+
+    # --- CATEGORIES LOGIC ---
+
     def _load_category_form(self):
-        """
-        TODO:
-        Read CategoryName from tblCategories column 0.
-        Fill: edCategoryName, spnReturnPeriod, dspTaxRate, spnBuyLimit.
-        """
-        pass
+        row = self.tblCategories.currentRow()
+        if row < 0: return
+        
+        cat_name = self.tblCategories.item(row, 0).text()
+        return_period = int(self.tblCategories.item(row, 1).text())
+        tax_rate = float(self.tblCategories.item(row, 2).text())
+        buy_limit = int(self.tblCategories.item(row, 3).text())
+        
+        self.edCategoryName.setText(cat_name)
+        self.spnReturnPeriod.setValue(return_period)
+        self.dspTaxRate.setValue(tax_rate)
+        self.spnBuyLimit.setValue(buy_limit)
+        
+        # Don't let them edit the Primary Key of an existing category
+        self.edCategoryName.setReadOnly(True)
 
     def _new_category(self):
-        """TODO: Clear category form fields. edCategoryName.setReadOnly(False)."""
-        pass
+        self.edCategoryName.clear()
+        self.edCategoryName.setReadOnly(False)
+        self.spnReturnPeriod.setValue(0)
+        self.dspTaxRate.setValue(0.0)
+        self.spnBuyLimit.setValue(0)
+        self.tblCategories.clearSelection()
 
     def _delete_category(self):
-        """
-        TODO: Validate – edCategoryName must not be empty.
-        Write SQL query to delete the category by CategoryName.
-        Refresh table.
-        """
-        pass
+        cat_name = self.edCategoryName.text().strip()
+        if not cat_name: return
+        
+        reply = QMessageBox.question(self, 'Confirm Delete', f"Delete category '{cat_name}'?",
+                                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+        if reply == QMessageBox.StandardButton.Yes:
+            connection = get_connection()
+            cursor = connection.cursor()
+            try:
+                cursor.execute("DELETE FROM Categories WHERE CategoryName = ?", (cat_name,))
+                connection.commit()
+                self.refresh()
+                self._new_category()
+            except Exception as e:
+                QMessageBox.critical(self, "Error", f"Could not delete category.\n{e}")
+            finally:
+                connection.close()
 
     def _save_category(self):
-        """
-        TODO: Validate before saving:
-        - CategoryName must not be empty.
-        - TODO: Validate ReturnPeriod >= 0 (was a CHECK constraint).
-        - TODO: Validate TaxRate between 0 and 100 (was a CHECK constraint).
-        - TODO: Validate BuyLimit > 0 if provided, or leave NULL (was a CHECK constraint).
+        cat_name = self.edCategoryName.text().strip()
+        if not cat_name:
+            QMessageBox.warning(self, "Validation", "Category Name cannot be empty.")
+            return
+            
+        ret_period = self.spnReturnPeriod.value()
+        tax_rate = self.dspTaxRate.value()
+        buy_limit = self.spnBuyLimit.value()
+        bl_val = buy_limit if buy_limit > 0 else None  # Treat 0 as NULL (no limit)
 
-        If CategoryName already exists → write SQL query to UPDATE category.
-        Else → write SQL query to INSERT new category.
-        Refresh table.
-        """
-        pass
+        connection = get_connection()
+        cursor = connection.cursor()
+        
+        # Check if exists
+        cursor.execute("SELECT 1 FROM Categories WHERE CategoryName = ?", (cat_name,))
+        exists = cursor.fetchone()
+        
+        try:
+            if exists:
+                cursor.execute("""
+                    UPDATE Categories SET ReturnPeriod = ?, TaxRate = ?, BuyLimit = ? 
+                    WHERE CategoryName = ?
+                """, (ret_period, tax_rate, bl_val, cat_name))
+            else:
+                cursor.execute("""
+                    INSERT INTO Categories (CategoryName, ReturnPeriod, TaxRate, BuyLimit) 
+                    VALUES (?, ?, ?, ?)
+                """, (cat_name, ret_period, tax_rate, bl_val))
+                
+            connection.commit()
+            QMessageBox.information(self, "Success", "Category saved successfully.")
+            self.refresh()
+        except Exception as e:
+            QMessageBox.critical(self, "Database Error", str(e))
+        finally:
+            connection.close()
+
+    # --- DISCOUNTS LOGIC ---
 
     def _load_discount_form(self):
-        """
-        TODO:
-        Read DiscountID from tblDiscounts column 0. Store in self._current_discount_id.
-        Fill: edDiscountName, edVoucherCode, dteStart, dteEnd,
-              dspDiscountPct, dspMinOrder, dspMaxOrder.
-        Write SQL query to fetch categories linked to this DiscountID in CategoryDiscounts to tick items in lstCategories.
-        """
-        pass
+        row = self.tblDiscounts.currentRow()
+        if row < 0: return
+        
+        self._current_discount_id = int(self.tblDiscounts.item(row, 0).text())
+        self.edDiscountName.setText(self.tblDiscounts.item(row, 1).text())
+        
+        voucher = self.tblDiscounts.item(row, 2).text()
+        self.edVoucherCode.setText("" if voucher == '-' else voucher)
+        
+        self.dspDiscountPct.setValue(float(self.tblDiscounts.item(row, 3).text()))
+        
+        start_date = QDate.fromString(self.tblDiscounts.item(row, 4).text(), "yyyy-MM-dd")
+        end_date = QDate.fromString(self.tblDiscounts.item(row, 5).text(), "yyyy-MM-dd")
+        self.dteStart.setDate(start_date)
+        self.dteEnd.setDate(end_date)
+        
+        self.dspMinOrder.setValue(float(self.tblDiscounts.item(row, 6).text()))
+        self.dspMaxOrder.setValue(float(self.tblDiscounts.item(row, 7).text()))
+
+        # Load category associations
+        connection = get_connection()
+        cursor = connection.cursor()
+        cursor.execute("SELECT CategoryName FROM CategoryDiscounts WHERE DiscountID = ?", (self._current_discount_id,))
+        active_cats = {row[0] for row in cursor.fetchall()}
+        connection.close()
+
+        for i in range(self.lstCategories.count()):
+            item = self.lstCategories.item(i)
+            if item.text() in active_cats:
+                item.setCheckState(Qt.CheckState.Checked)
+            else:
+                item.setCheckState(Qt.CheckState.Unchecked)
 
     def _new_discount(self):
-        """TODO: Clear discount form fields. self._current_discount_id = None."""
-        pass
+        self._current_discount_id = None
+        self.edDiscountName.clear()
+        self.edVoucherCode.clear()
+        self.dspDiscountPct.setValue(0.0)
+        self.dspMinOrder.setValue(0.0)
+        self.dspMaxOrder.setValue(0.0)
+        self.dteStart.setDate(QDate.currentDate())
+        self.dteEnd.setDate(QDate.currentDate().addDays(7))
+        self.tblDiscounts.clearSelection()
+        
+        for i in range(self.lstCategories.count()):
+            self.lstCategories.item(i).setCheckState(Qt.CheckState.Unchecked)
 
     def _delete_discount(self):
-        """
-        TODO:
-        Write SQL query to delete the discount by DiscountID (self._current_discount_id).
-        Refresh table.
-        """
-        pass
+        if not self._current_discount_id: return
+        
+        reply = QMessageBox.question(self, 'Confirm', "Delete this discount?",
+                                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+        if reply == QMessageBox.StandardButton.Yes:
+            connection = get_connection()
+            cursor = connection.cursor()
+            try:
+                cursor.execute("DELETE FROM Discounts WHERE DiscountID = ?", (self._current_discount_id,))
+                connection.commit()
+                self.refresh()
+                self._new_discount()
+            except Exception as e:
+                QMessageBox.critical(self, "Error", str(e))
+            finally:
+                connection.close()
 
     def _save_discount(self):
-        """
-        TODO: MT5 — Manager Can Add New Discounts to Categories
-        Screen: Categories & Discounts → Discounts tab → Save.
-        Entities: Categories, Employees (read & validated); Discounts, CategoryDiscounts (written).
+        # 1. Validate Permission
+        if getattr(self.window(), "_employee", {}).get("role") != "Manager":
+            QMessageBox.warning(self, "Access Denied", "Only managers can create or modify discounts.")
+            return
 
-        1. Validate Permission:
-           - Verify current user role is 'Manager':
-             if getattr(self.window(), "_employee", {}).get("role") != "Manager":
-                 QMessageBox.warning(self, "Access Denied", "Only managers can create or modify discounts.")
-                 return
+        # 2. Validate Inputs
+        name = self.edDiscountName.text().strip()
+        voucher = self.edVoucherCode.text().strip() or None
+        if not name:
+            QMessageBox.warning(self, "Validation", "Discount name is required.")
+            return
+            
+        start_date = self.dteStart.date().toPyDate()
+        end_date = self.dteEnd.date().toPyDate()
+        if end_date < start_date:
+            QMessageBox.warning(self, "Validation", "End date cannot be before start date.")
+            return
 
-        2. Validate Inputs:
-           - edDiscountName.text().strip() must not be empty.
-           - Validate EndDate >= StartDate (dteEnd.date() >= dteStart.date()).
-           - Validate DiscountPercentage > 0 and <= 100 (dspDiscountPct.value()).
-           - Validate MinOrderAmt >= 0 (dspMinOrder.value()).
-           - Validate MaxOrderAmt >= MinOrderAmt if MaxOrderAmt > 0 (dspMaxOrder.value()).
-           - If VoucherCode is entered (edVoucherCode.text().strip()), verify it is unique in Discounts table.
-           - Verify at least one Category is checked in lstCategories (discounts must be assigned to categories).
+        pct = self.dspDiscountPct.value()
+        if pct <= 0 or pct > 100:
+            QMessageBox.warning(self, "Validation", "Discount percentage must be between 0.01 and 100.")
+            return
 
-        3. Insert / Update Discount (in a transaction):
-           - Begin transaction: connection.autocommit = False
-           - If self._current_discount_id is None:
-                 Write SQL query with parameters to INSERT into Discounts (Name, StartDate, EndDate, DiscountPercentage, MinOrderAmt, MaxOrderAmt, VoucherCode).
-                 Retrieve new DiscountID via SCOPE_IDENTITY().
-           - Else:
-                 Write SQL query with parameters to UPDATE existing Discounts row for self._current_discount_id.
+        min_amt = self.dspMinOrder.value()
+        max_amt = self.dspMaxOrder.value()
+        if max_amt > 0 and max_amt < min_amt:
+            QMessageBox.warning(self, "Validation", "Max order limit cannot be less than min order limit.")
+            return
+            
+        max_val = max_amt if max_amt > 0 else None
 
-        4. Sync CategoryDiscounts:
-           - Write SQL query with parameters to DELETE existing category associations for this DiscountID from CategoryDiscounts.
-           - For each checked item in lstCategories:
-                 Write SQL query with parameters to INSERT (CategoryName, DiscountID) into CategoryDiscounts.
+        # Gather checked categories
+        checked_cats = []
+        for i in range(self.lstCategories.count()):
+            item = self.lstCategories.item(i)
+            if item.checkState() == Qt.CheckState.Checked:
+                checked_cats.append(item.text())
+                
+        if not checked_cats:
+            QMessageBox.warning(self, "Validation", "You must select at least one category for this discount.")
+            return
 
-        5. Commit & Rollback:
-           - All-or-nothing: Wrap in try/except with connection.rollback() on any error so the discount
-             and its category links succeed together atomically.
-           - On success: connection.commit(), show QMessageBox.information(), and refresh tblDiscounts.
-        """
-        pass
+        # 3. Database Execution
+        connection = get_connection()
+        connection.autocommit = False
+        cursor = connection.cursor()
+
+        try:
+            # Check voucher uniqueness if provided
+            if voucher:
+                cursor.execute("SELECT 1 FROM Discounts WHERE VoucherCode = ? AND DiscountID != ISNULL(?, 0)", 
+                               (voucher, self._current_discount_id))
+                if cursor.fetchone():
+                    raise ValueError("This Voucher Code is already in use.")
+
+            if self._current_discount_id is None:
+                cursor.execute("""
+                    INSERT INTO Discounts (Name, StartDate, EndDate, DiscountPercentage, MinOrderAmt, MaxOrderAmt, VoucherCode)
+                    OUTPUT inserted.DiscountID
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                """, (name, start_date, end_date, pct, min_amt, max_val, voucher))
+                self._current_discount_id = cursor.fetchone()[0]
+            else:
+                cursor.execute("""
+                    UPDATE Discounts 
+                    SET Name=?, StartDate=?, EndDate=?, DiscountPercentage=?, MinOrderAmt=?, MaxOrderAmt=?, VoucherCode=?
+                    WHERE DiscountID=?
+                """, (name, start_date, end_date, pct, min_amt, max_val, voucher, self._current_discount_id))
+
+            # Sync CategoryDiscounts bridge table
+            cursor.execute("DELETE FROM CategoryDiscounts WHERE DiscountID = ?", (self._current_discount_id,))
+            for cat in checked_cats:
+                cursor.execute("INSERT INTO CategoryDiscounts (CategoryName, DiscountID) VALUES (?, ?)", 
+                               (cat, self._current_discount_id))
+
+            connection.commit()
+            QMessageBox.information(self, "Success", "Discount saved successfully.")
+            self.refresh()
+            
+        except ValueError as ve:
+            connection.rollback()
+            QMessageBox.warning(self, "Validation Error", str(ve))
+        except Exception as e:
+            connection.rollback()
+            QMessageBox.critical(self, "Database Error", str(e))
+        finally:
+            connection.close()
 
 
 # ===========================================================================
