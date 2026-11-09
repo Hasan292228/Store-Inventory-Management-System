@@ -1942,6 +1942,8 @@ class SuppliersPage(SuppliersPageUI, _SuppliersBase):
         if getattr(self.window(), "_employee", {}).get("role") == "Stocker":
             emp_id = getattr(self.window(), "_employee", {}).get("id")
             cursor.execute("SELECT * FROM Products WHERE StockQty <= PreorderAmt AND CategoryName IN (SELECT CategoryName FROM AccessCategory WHERE EmployeeID = emp_id")  # ← Replace with your query
+        elif getattr(self.window(), "_employee", {}).get("role") == "Manager":
+            cursor.execute("SELECT * FROM Products WHERE StockQty <= PreorderAmt")  # ← Replace with your query
         rows = cursor.fetchall()
         connection.close()
 
