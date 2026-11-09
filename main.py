@@ -65,11 +65,18 @@ def get_connection() -> pyodbc.Connection:
     Always call connection.close() when done.
     """
     connection_string = (
+        # "Driver={ODBC Driver 18 for SQL Server};"
+        # "Server=localhost;"
+        # "Database=RetailStoreDB;"
+        # "Trusted_Connection=yes;"
+        # "Encrypt=yes;"                  
+        # "TrustServerCertificate=yes;"
+
+        #Connection I use (Ali Hani)
         "Driver={ODBC Driver 18 for SQL Server};"
-        "Server=localhost;"
-        "Database=RetailStoreDB;"
+        "Server=localhost\\SQLSERVER;"
+        "Database=RetailStoreDB;"  # Replace with your actual database name
         "Trusted_Connection=yes;"
-        "Encrypt=yes;"                  
         "TrustServerCertificate=yes;"   
     )
 
@@ -1715,15 +1722,15 @@ class SuppliersPage(SuppliersPageUI, _SuppliersBase):
 
     def _connect_signals(self):
         # Restock tab
-        # TODO: Connect tblLowStock.itemSelectionChanged    → self._select_low_stock_product
-        # TODO: Connect tblOrders.itemSelectionChanged       → self._load_order_form
-        # TODO: Connect btnPlaceOrder.clicked                → self._place_order
+        self.tblLowStock.itemSelectionChanged.connect(self._select_low_stock_product)
+        self.tblOrders.itemSelectionChanged.connect(self._load_order_form)
+        self.btnPlaceOrder.clicked.connect(self._place_order)
         # Suppliers tab
-        # TODO: Connect tblSuppliers.itemSelectionChanged    → self._load_supplier_form
-        # TODO: Connect btnSupNew.clicked                    → self._new_supplier
-        # TODO: Connect btnSupDelete.clicked                 → self._delete_supplier
-        # TODO: Connect btnSupSave.clicked                   → self._save_supplier
-        pass
+        self.tblSuppliers.itemSelectionChanged.connect(self._load_supplier_form)
+        self.btnSupNew.clicked.connect(self._new_supplier)
+        self.btnSupDelete.clicked.connect(self._delete_supplier)
+        self.btnSupSave.clicked.connect(self._save_supplier)
+        
 
     def refresh(self):
         self.populate_low_stock_table()
@@ -1745,8 +1752,9 @@ class SuppliersPage(SuppliersPageUI, _SuppliersBase):
         """
         connection = get_connection()
         cursor = connection.cursor()
-
-        cursor.execute("SELECT TOP 0 1, 2, 3, 4, 5")  # ← Replace with your query
+        if getattr(self.window(), "_employee", {}).get("role") == "Stocker":
+            emp_id = getattr(self.window(), "_employee", {}).get("id")
+            cursor.execute("SELECT * FROM Products WHERE StockQty <= PreorderAmt AND CategoryName IN (SELECT CategoryName FROM AccessCategory WHERE EmployeeID = emp_id")  # ← Replace with your query
         rows = cursor.fetchall()
         connection.close()
 
