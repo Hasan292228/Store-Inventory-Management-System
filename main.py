@@ -34,7 +34,8 @@ from PyQt6.QtWidgets import (
 from PyQt6.QtPrintSupport import QPrinter, QPrintDialog
 from PyQt6.QtGui import QTextDocument, QPixmap
 from PyQt6.QtCore import Qt
-
+from dotenv import load_dotenv
+from pathlib import Path
 _HERE = os.path.dirname(os.path.abspath(__file__))
 
 def _ui(filename: str) -> str:
@@ -64,10 +65,19 @@ def get_connection() -> pyodbc.Connection:
     Returns an open connection to RetailStoreDB via Windows Authentication.
     Always call connection.close() when done.
     """
+    current_dir = Path(__file__).parent
+    dotenv_path = current_dir / ".env"
+    
+    # override=True forces Python to discard old cached terminal variables 
+    # and read your fresh, fixed .env file values.
+    load_dotenv(dotenv_path=dotenv_path, override=True)
+    
+    server = os.environ.get("SERVER")
+    database = os.environ.get("DATABASE")
     connection_string = (
         "Driver={ODBC Driver 18 for SQL Server};"
-        "Server=localhost;"
-        "Database=RetailStoreDB;"
+        f"Server={server};"
+        f"Database={database};"
         "Trusted_Connection=yes;"
         "Encrypt=yes;"                  
         "TrustServerCertificate=yes;"   
@@ -241,6 +251,7 @@ class SalePage(SalePageUI, _SaleBase):
 
     def _connect_signals(self):
         self.btnAddItem.clicked.connect(self._add_item_to_sale)
+        self.edBarcode.returnPressed.connect(self._add_item_to_sale)
         self.btnRemoveItem.clicked.connect(self._remove_selected_item)
         self.btnClearSale.clicked.connect(self._clear_sale)
         self.btnFindCustomer.clicked.connect(self._find_customer)
