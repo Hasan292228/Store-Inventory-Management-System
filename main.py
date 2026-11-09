@@ -29,12 +29,13 @@ from PyQt6 import uic
 from PyQt6.QtCore import QDate
 from PyQt6.QtWidgets import (
     QApplication, QDialog, QMainWindow, QWidget,
-    QTableWidgetItem, QHeaderView, QMessageBox, QListWidgetItem, QTableWidget
+    QTableWidgetItem, QHeaderView, QMessageBox, QListWidgetItem, QTableWidget, QFileDialog
 )
 from PyQt6.QtPrintSupport import QPrinter, QPrintDialog
-from PyQt6.QtGui import QTextDocument
+from PyQt6.QtGui import QTextDocument, QPixmap
 from PyQt6.QtCore import Qt
-
+from dotenv import load_dotenv
+from pathlib import Path
 _HERE = os.path.dirname(os.path.abspath(__file__))
 
 def _ui(filename: str) -> str:
@@ -64,6 +65,15 @@ def get_connection() -> pyodbc.Connection:
     Returns an open connection to RetailStoreDB via Windows Authentication.
     Always call connection.close() when done.
     """
+    current_dir = Path(__file__).parent
+    dotenv_path = current_dir / ".env"
+    
+    # override=True forces Python to discard old cached terminal variables 
+    # and read your fresh, fixed .env file values.
+    load_dotenv(dotenv_path=dotenv_path, override=True)
+    
+    server = os.environ.get("SERVER") or r"localhost\SQLSERVER"
+    database = os.environ.get("DATABASE") or "RetailStoreDB"
     connection_string = (
         # "Driver={ODBC Driver 18 for SQL Server};"
         # "Server=localhost;"
@@ -74,8 +84,8 @@ def get_connection() -> pyodbc.Connection:
 
         #Connection I use (Ali Hani)
         "Driver={ODBC Driver 18 for SQL Server};"
-        "Server=localhost\\SQLSERVER;"
-        "Database=RetailStoreDB;"  # Replace with your actual database name
+        f"Server={server};"
+        f"Database={database};"
         "Trusted_Connection=yes;"
         "TrustServerCertificate=yes;"   
     )
@@ -248,6 +258,7 @@ class SalePage(SalePageUI, _SaleBase):
 
     def _connect_signals(self):
         self.btnAddItem.clicked.connect(self._add_item_to_sale)
+        self.edBarcode.returnPressed.connect(self._add_item_to_sale)
         self.btnRemoveItem.clicked.connect(self._remove_selected_item)
         self.btnClearSale.clicked.connect(self._clear_sale)
         self.btnFindCustomer.clicked.connect(self._find_customer)
@@ -1145,15 +1156,23 @@ class ProductsPage(ProductsPageUI, _ProductsBase):
         # TODO: Connect btnSave.clicked                   → self._save_product
         # TODO: Connect btnBrowseImage.clicked            → self._browse_image
         # TODO: Connect dspCostPrice/dspSalePrice valueChanged → update lblMargin live
-        pass
+        self.edSearch.textChanged.connect(self.populate_products_table)
+        self.cmbCategoryFilter.currentIndexChanged.connect(lambda: self.populate_products_table(category=self.cmbCategoryFilter.currentText()))
+        self.chkLowStock.toggled.connect(lambda checked: self.populate_products_table(low_stock=checked))
+        self.tblProducts.itemSelectionChanged.connect(self._load_product_form)
+        self.btnNew.clicked.connect(self._new_product)
+        self.btnDelete.clicked.connect(self._delete_product)
+        self.btnSave.clicked.connect(self._save_product)
+        self.btnBrowseImage.clicked.connect(self._browse_image)
 
     def refresh(self):
         self.populate_categories_combo()
         self.populate_products_table()
         # TODO: Call self._apply_role_permissions() to enable/disable editing based on user role:
         #       self._apply_role_permissions()
+        self._apply_role_permissions()
 
-    def _apply_role_permissions(self):
+    def _apply_role_permissions(self, is_new = False):
         """
         Enforces role-based permissions on the product details panel:
         - Manager: Can edit all details (name, category, cost, sale price, stock, reorder level, warranty, image),
@@ -1180,8 +1199,21 @@ class ProductsPage(ProductsPageUI, _ProductsBase):
                self.btnDelete.setEnabled(is_manager)
                self.btnSave.setEnabled(is_manager)
         """
-        pass
-
+        role = getattr(self.window(), "_employee", {}).get("role", "")
+        is_manager = (role == "Manager")
+        self.edBarcode.setReadOnly(not (is_manager and is_new))
+        self.edName.setReadOnly(not is_manager)
+        self.cmbCategory.setEnabled(is_manager)
+        self.pteDescription.setReadOnly(not is_manager)
+        self.btnBrowseImage.setEnabled(is_manager)
+        self.dspCostPrice.setReadOnly(not is_manager)
+        self.dspSalePrice.setReadOnly(not is_manager)
+        self.spnStockQty.setReadOnly(not is_manager)
+        self.spnPreorderAmt.setReadOnly(not is_manager)
+        self.spnWarranty.setReadOnly(not is_manager)
+        self.btnNew.setEnabled(is_manager)
+        self.btnDelete.setEnabled(is_manager)
+        self.btnSave.setEnabled(is_manager)
     def populate_categories_combo(self):
         """Loads Categories into cmbCategoryFilter and cmbCategory (form)."""
         connection = get_connection()
@@ -1202,10 +1234,24 @@ class ProductsPage(ProductsPageUI, _ProductsBase):
         Fills tblProducts from Products.
         Columns: Barcode | Name | Category | Cost | Sale Price | Stock | Reorder Lvl | Warranty
         """
+        where_condition = list()
+        parms = list()
+        if search != "":
+            where_condition.append("(Barcode LIKE ? OR Name LIKE ?)")
+            parms.append("%"+str(search)+"%")
+            parms.append("%"+str(search)+"%")
+        if category != "" and category != "All categories":
+            where_condition.append("CategoryName = ?")
+            parms.append(category)
+        if low_stock == True:
+            where_condition.append("PreorderAmt >= StockQty")
         connection = get_connection()
         cursor = connection.cursor()
-
-        cursor.execute("select Barcode,Name,CategoryName,CostPrice,SalePrice,StockQty,PreorderAmt,WarrantyPeriod from Products")
+        if where_condition == []:
+            cursor.execute("select Barcode,Name,CategoryName,CostPrice,SalePrice,StockQty,PreorderAmt,WarrantyPeriod from Products")
+        else:
+            query = "select Barcode,Name,CategoryName,CostPrice,SalePrice,StockQty,PreorderAmt,WarrantyPeriod from Products WHERE " + " AND ".join(where_condition)
+            cursor.execute(query, parms)
         rows = cursor.fetchall()
         connection.close()
 
@@ -1224,8 +1270,50 @@ class ProductsPage(ProductsPageUI, _ProductsBase):
         6. TODO: Call self._apply_role_permissions() so inputs remain disabled for Cashier/Stocker
            and enabled for Manager.
         """
-        pass
-
+        row = self.tblProducts.currentRow()
+        item = self.tblProducts.item(row,0)
+        if item == None:
+            return
+        barcode = int(item.data(0))
+        connection = get_connection()
+        cursor = connection.cursor()
+        cursor.execute("SELECT * from Products where Barcode = ?", (barcode,))
+        p_info = cursor.fetchone()
+        connection.close()
+        if p_info != None:
+            self.edBarcode.setText(str(barcode))
+            self.edName.setText(p_info[1])
+            index = self.cmbCategory.findText(p_info[9], Qt.MatchFlag.MatchExactly)
+            if index >= 0:
+                self.cmbCategory.setCurrentIndex(index)
+            self.pteDescription.setPlainText(p_info[2])
+            self.dspCostPrice.setValue(p_info[4])
+            self.dspSalePrice.setValue(p_info[5])
+            self.spnStockQty.setValue(p_info[6])
+            self.spnPreorderAmt.setValue(p_info[7])
+            self.spnWarranty.setValue(p_info[8])
+            self.lblMargin.setText("Profit Margin: "+str(round((p_info[5]-p_info[4])/p_info[4] * 100,2)) + " %")
+            image_path_raw = p_info[3]
+            if image_path_raw:
+                clean_relative = image_path_raw.lstrip("/") 
+                current_script_directory = os.path.dirname(os.path.abspath(__file__))
+                full_path = os.path.normpath(os.path.join(current_script_directory, clean_relative))
+                
+                if os.path.exists(full_path):
+                    pixmap = QPixmap(full_path).scaled(250, 250, Qt.AspectRatioMode.KeepAspectRatio)
+                    if not pixmap.isNull():
+                        self.lblImagePreview.setPixmap(pixmap)
+                        self.lblImagePreview.setScaledContents(True)
+                    else:
+                        self.lblImagePreview.clear()
+                        self.lblImagePreview.setText("Invalid image file format.")
+                else:
+                    self.lblImagePreview.clear()
+                    self.lblImagePreview.setText("Image file not found.")
+            else:
+                self.lblImagePreview.clear()
+                self.lblImagePreview.setText("No image assigned.")
+        self._apply_role_permissions()
     def _new_product(self):
         """
         TODO:
@@ -1237,8 +1325,23 @@ class ProductsPage(ProductsPageUI, _ProductsBase):
         3. edBarcode.setReadOnly(False) so the manager can enter a new unique barcode.
         4. Ensure other fields are editable (self._apply_role_permissions()).
         """
-        pass
-
+        if getattr(self.window(), "_employee", {}).get("role") != "Manager":
+            QMessageBox.warning(self, "Access Denied", "Only managers can add new products.")
+            return
+        self.edBarcode.clear()
+        self.edName.clear()
+        self.cmbCategory.setCurrentIndex(0)
+        self.pteDescription.clear()
+        self.dspCostPrice.setValue(0)
+        self.dspSalePrice.setValue(0)
+        self.spnStockQty.setValue(0)
+        self.spnPreorderAmt.setValue(0)
+        self.spnWarranty.setValue(0)
+        self.lblImagePreview.setText("No Image")
+        self.lblMargin.clear()
+        self._image_path = None
+        self.edBarcode.setReadOnly(False)
+        self._apply_role_permissions(True)
     def _delete_product(self):
         """
         TODO:
@@ -1251,7 +1354,43 @@ class ProductsPage(ProductsPageUI, _ProductsBase):
         4. Write SQL query with parameters to delete product by Barcode.
         5. Refresh table.
         """
-        pass
+        if getattr(self.window(), "_employee", {}).get("role") != "Manager":
+            QMessageBox.warning(self, "Access Denied", "Only managers can delete products.")
+            return
+        barcode = self.edBarcode.text().strip()
+        if not barcode:
+            QMessageBox.warning(self, "Validation Error", "Please select a product to delete.")
+            return
+        reply = QMessageBox.question(
+            self,
+            "Confirm Deletion",
+            f"Are you sure you want to delete the product with barcode '{barcode}'?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+        connection = get_connection()
+        cursor = connection.cursor()
+        try:
+            cursor.execute("DELETE FROM Products WHERE Barcode = ?", (barcode,))
+            connection.commit()
+            QMessageBox.information(self, "Success", "Product deleted successfully.")
+            self._new_product()
+            self.populate_products_table()
+        except pyodbc.IntegrityError as e:
+            connection.rollback()
+            QMessageBox.critical(
+                self, 
+                "Constraint Violation", 
+                "Cannot delete this product because it is linked to existing order items or records."
+            )
+        except Exception as e:
+            connection.rollback()
+            QMessageBox.critical(self, "Database Error", f"An error occurred: {e}")
+        finally:
+            cursor.close()
+            connection.close()
 
     def _save_product(self):
         """
@@ -1284,7 +1423,33 @@ class ProductsPage(ProductsPageUI, _ProductsBase):
            - Commit transaction and show success message (QMessageBox.information).
            - Refresh tblProducts by calling self.populate_products_table().
         """
-        pass
+        if getattr(self.window(), "_employee", {}).get("role") != "Manager":
+            QMessageBox.warning(self, "Access Denied", "Only managers can add or modify products.")
+            return
+        
+        check = (self.edBarcode.text() != "" and self.edName.text() != "" and self.pteDescription.toPlainText() != ""
+                and self.dspCostPrice.value() >= 0 and self.dspSalePrice.value() >= 0 and
+                self.spnStockQty.value() >= 0 and self.spnPreorderAmt.value() >= 0 and 
+                self.spnWarranty.value() >= 0
+                )
+        
+        if check:
+            connection = get_connection()
+            cursor = connection.cursor()
+            cursor.execute("SELECT * FROM Products WHERE Barcode = ?", (self.edBarcode.text().strip(),))
+            product = cursor.fetchone()
+            if self._image_path is None:
+                image = "None.jpg"
+            else:
+                image = self._image_path
+            if product is None:
+                cursor.execute("INSERT INTO Products (Barcode, Name, Description, Image, CostPrice, SalePrice, StockQty, PreorderAmt, WarrantyPeriod, CategoryName) VALUES(?,?,?,?,?,?,?,?,?,?)", (self.edBarcode.text(), self.edName.text(), self.pteDescription.toPlainText(), image, self.dspCostPrice.value(), self.dspSalePrice.value(), self.spnStockQty.value(), self.spnPreorderAmt.value(), self.spnWarranty.value(), self.cmbCategory.currentText()))
+            else:
+                cursor.execute("UPDATE Products SET Name = ?, Description = ?, Image = ?, CostPrice = ?, SalePrice = ?, StockQty = ?, PreorderAmt = ?, WarrantyPeriod = ?, CategoryName = ? WHERE Barcode = ?", (self.edName.text(), self.pteDescription.toPlainText(), image, self.dspCostPrice.value(), self.dspSalePrice.value(), self.spnStockQty.value(), self.spnPreorderAmt.value(), self.spnWarranty.value(), self.cmbCategory.currentText(), self.edBarcode.text()))
+            connection.commit()
+            connection.close()
+            QMessageBox.information(self,"Notice", "Product Updated/Added")
+            self.populate_products_table()
 
     def _browse_image(self):
         """
@@ -1296,7 +1461,29 @@ class ProductsPage(ProductsPageUI, _ProductsBase):
             from PyQt6.QtGui import QPixmap
             self.lblImagePreview.setPixmap(QPixmap(path).scaled(100, 100, Qt.AspectRatioMode.KeepAspectRatio))
         """
-        pass
+        
+        current_dir = os.getcwd()
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Select Image", current_dir, "Images (*.png *.jpg *.jpeg)"
+        )
+
+        if path:
+            abs_path = os.path.abspath(path)
+            abs_current_dir = os.path.abspath(current_dir)
+            if abs_path.startswith(abs_current_dir):
+                relative_path = os.path.relpath(abs_path, abs_current_dir)
+                self._image_path = relative_path
+                self.lblImagePreview.setPixmap(
+                    QPixmap(relative_path).scaled(
+                        250, 250, Qt.AspectRatioMode.KeepAspectRatio
+                    )
+                )
+            else:
+                QMessageBox.warning(
+                    self,
+                    "Invalid Location",
+                    "You can only select images from within the project directory!",
+                )
 
 
 # ===========================================================================
