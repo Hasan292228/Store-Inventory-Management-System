@@ -21,10 +21,7 @@ HOW TO USE THIS FILE
     comments.
 """
 
-import sys
-import os
-import pyodbc
-import bcrypt
+import sys, os, pyodbc, bcrypt, random, string, re
 from PyQt6 import uic
 from PyQt6.QtCore import QDate
 from PyQt6.QtWidgets import (
@@ -36,6 +33,7 @@ from PyQt6.QtGui import QTextDocument, QPixmap
 from PyQt6.QtCore import Qt
 from dotenv import load_dotenv
 from pathlib import Path
+
 _HERE = os.path.dirname(os.path.abspath(__file__))
 
 def _ui(filename: str) -> str:
@@ -1140,14 +1138,6 @@ class ProductsPage(ProductsPageUI, _ProductsBase):
         self._connect_signals()
 
     def _connect_signals(self):
-        # TODO: Connect edSearch.textChanged               → self.populate_products_table (filtered)
-        # TODO: Connect cmbCategoryFilter.currentIndexChanged → same
-        # TODO: Connect chkLowStock.toggled               → same
-        # TODO: Connect tblProducts.itemSelectionChanged  → self._load_product_form
-        # TODO: Connect btnNew.clicked                    → self._new_product
-        # TODO: Connect btnDelete.clicked                 → self._delete_product
-        # TODO: Connect btnSave.clicked                   → self._save_product
-        # TODO: Connect btnBrowseImage.clicked            → self._browse_image
         # TODO: Connect dspCostPrice/dspSalePrice valueChanged → update lblMargin live
         self.edSearch.textChanged.connect(self.populate_products_table)
         self.cmbCategoryFilter.currentIndexChanged.connect(lambda: self.populate_products_table(category=self.cmbCategoryFilter.currentText()))
@@ -1161,8 +1151,6 @@ class ProductsPage(ProductsPageUI, _ProductsBase):
     def refresh(self):
         self.populate_categories_combo()
         self.populate_products_table()
-        # TODO: Call self._apply_role_permissions() to enable/disable editing based on user role:
-        #       self._apply_role_permissions()
         self._apply_role_permissions()
 
     def _apply_role_permissions(self, is_new = False):
@@ -1207,6 +1195,7 @@ class ProductsPage(ProductsPageUI, _ProductsBase):
         self.btnNew.setEnabled(is_manager)
         self.btnDelete.setEnabled(is_manager)
         self.btnSave.setEnabled(is_manager)
+
     def populate_categories_combo(self):
         """Loads Categories into cmbCategoryFilter and cmbCategory (form)."""
         connection = get_connection()
@@ -1307,6 +1296,7 @@ class ProductsPage(ProductsPageUI, _ProductsBase):
                 self.lblImagePreview.clear()
                 self.lblImagePreview.setText("No image assigned.")
         self._apply_role_permissions()
+
     def _new_product(self):
         """
         TODO:
@@ -1335,6 +1325,7 @@ class ProductsPage(ProductsPageUI, _ProductsBase):
         self._image_path = None
         self.edBarcode.setReadOnly(False)
         self._apply_role_permissions(True)
+
     def _delete_product(self):
         """
         TODO:
@@ -1497,13 +1488,11 @@ class CatalogRulesPage(CatalogRulesPageUI, _CatalogBase):
         self._connect_signals()
 
     def _connect_signals(self):
-        # Categories tab
         self.tblCategories.itemSelectionChanged.connect(self._load_category_form)
         self.btnCatNew.clicked.connect(self._new_category)
         self.btnCatDelete.clicked.connect(self._delete_category)
         self.btnCatSave.clicked.connect(self._save_category)
         
-        # Discounts tab
         self.tblDiscounts.itemSelectionChanged.connect(self._load_discount_form)
         self.btnDiscNew.clicked.connect(self._new_discount)
         self.btnDiscDelete.clicked.connect(self._delete_discount)
@@ -1513,6 +1502,33 @@ class CatalogRulesPage(CatalogRulesPageUI, _CatalogBase):
         self.populate_categories_table()
         self.populate_discounts_table()
         self._populate_category_list()
+        self._apply_role_permissions()
+
+    def _apply_role_permissions(self):
+        """Disables editing capabilities for non-Managers."""
+        role = getattr(self.window(), "_employee", {}).get("role", "Manager")
+        is_manager = (role == "Manager")
+
+        # Category Tab Controls
+        self.spnReturnPeriod.setReadOnly(not is_manager)
+        self.dspTaxRate.setReadOnly(not is_manager)
+        self.spnBuyLimit.setReadOnly(not is_manager)
+        self.btnCatNew.setEnabled(is_manager)
+        self.btnCatDelete.setEnabled(is_manager)
+        self.btnCatSave.setEnabled(is_manager)
+
+        # Discount Tab Controls
+        self.edDiscountName.setReadOnly(not is_manager)
+        self.edVoucherCode.setReadOnly(not is_manager)
+        self.dspDiscountPct.setReadOnly(not is_manager)
+        self.dteStart.setEnabled(is_manager)
+        self.dteEnd.setEnabled(is_manager)
+        self.dspMinOrder.setReadOnly(not is_manager)
+        self.dspMaxOrder.setReadOnly(not is_manager)
+        self.lstCategories.setEnabled(is_manager)
+        self.btnDiscNew.setEnabled(is_manager)
+        self.btnDiscDelete.setEnabled(is_manager)
+        self.btnDiscSave.setEnabled(is_manager)
 
     def populate_categories_table(self):
         connection = get_connection()
@@ -1535,7 +1551,6 @@ class CatalogRulesPage(CatalogRulesPageUI, _CatalogBase):
         _fill_table(self.tblDiscounts, rows, stretch_col=1)
 
     def _populate_category_list(self):
-        """Loads available categories into the checklist for discounts."""
         connection = get_connection()
         cursor = connection.cursor()
         cursor.execute("SELECT CategoryName FROM Categories ORDER BY CategoryName")
@@ -1555,6 +1570,9 @@ class CatalogRulesPage(CatalogRulesPageUI, _CatalogBase):
         row = self.tblCategories.currentRow()
         if row < 0: return
         
+        role = getattr(self.window(), "_employee", {}).get("role", "Manager")
+        is_manager = (role == "Manager")
+
         cat_name = self.tblCategories.item(row, 0).text()
         return_period = int(self.tblCategories.item(row, 1).text())
         tax_rate = float(self.tblCategories.item(row, 2).text())
@@ -1565,18 +1583,28 @@ class CatalogRulesPage(CatalogRulesPageUI, _CatalogBase):
         self.dspTaxRate.setValue(tax_rate)
         self.spnBuyLimit.setValue(buy_limit)
         
-        # Don't let them edit the Primary Key of an existing category
-        self.edCategoryName.setReadOnly(True)
+        self.edCategoryName.setReadOnly(True)  # Primary key is always read-only on edit
+        self._apply_role_permissions()
 
     def _new_category(self):
+        role = getattr(self.window(), "_employee", {}).get("role", "Manager")
+        if role != "Manager":
+            QMessageBox.warning(self, "Access Denied", "Only managers can add new categories.")
+            return
+
         self.edCategoryName.clear()
         self.edCategoryName.setReadOnly(False)
         self.spnReturnPeriod.setValue(0)
         self.dspTaxRate.setValue(0.0)
         self.spnBuyLimit.setValue(0)
         self.tblCategories.clearSelection()
+        self._apply_role_permissions()
 
     def _delete_category(self):
+        if getattr(self.window(), "_employee", {}).get("role") != "Manager":
+            QMessageBox.warning(self, "Access Denied", "Only managers can delete categories.")
+            return
+
         cat_name = self.edCategoryName.text().strip()
         if not cat_name: return
         
@@ -1596,6 +1624,10 @@ class CatalogRulesPage(CatalogRulesPageUI, _CatalogBase):
                 connection.close()
 
     def _save_category(self):
+        if getattr(self.window(), "_employee", {}).get("role") != "Manager":
+            QMessageBox.warning(self, "Access Denied", "Only managers can save or edit categories.")
+            return
+
         cat_name = self.edCategoryName.text().strip()
         if not cat_name:
             QMessageBox.warning(self, "Validation", "Category Name cannot be empty.")
@@ -1604,12 +1636,11 @@ class CatalogRulesPage(CatalogRulesPageUI, _CatalogBase):
         ret_period = self.spnReturnPeriod.value()
         tax_rate = self.dspTaxRate.value()
         buy_limit = self.spnBuyLimit.value()
-        bl_val = buy_limit if buy_limit > 0 else None  # Treat 0 as NULL (no limit)
+        bl_val = buy_limit if buy_limit > 0 else None
 
         connection = get_connection()
         cursor = connection.cursor()
         
-        # Check if exists
         cursor.execute("SELECT 1 FROM Categories WHERE CategoryName = ?", (cat_name,))
         exists = cursor.fetchone()
         
@@ -1655,11 +1686,10 @@ class CatalogRulesPage(CatalogRulesPageUI, _CatalogBase):
         self.dspMinOrder.setValue(float(self.tblDiscounts.item(row, 6).text()))
         self.dspMaxOrder.setValue(float(self.tblDiscounts.item(row, 7).text()))
 
-        # Load category associations
         connection = get_connection()
         cursor = connection.cursor()
         cursor.execute("SELECT CategoryName FROM CategoryDiscounts WHERE DiscountID = ?", (self._current_discount_id,))
-        active_cats = {row[0] for row in cursor.fetchall()}
+        active_cats = {r[0] for r in cursor.fetchall()}
         connection.close()
 
         for i in range(self.lstCategories.count()):
@@ -1669,7 +1699,13 @@ class CatalogRulesPage(CatalogRulesPageUI, _CatalogBase):
             else:
                 item.setCheckState(Qt.CheckState.Unchecked)
 
+        self._apply_role_permissions()
+
     def _new_discount(self):
+        if getattr(self.window(), "_employee", {}).get("role") != "Manager":
+            QMessageBox.warning(self, "Access Denied", "Only managers can create discounts.")
+            return
+
         self._current_discount_id = None
         self.edDiscountName.clear()
         self.edVoucherCode.clear()
@@ -1683,7 +1719,13 @@ class CatalogRulesPage(CatalogRulesPageUI, _CatalogBase):
         for i in range(self.lstCategories.count()):
             self.lstCategories.item(i).setCheckState(Qt.CheckState.Unchecked)
 
+        self._apply_role_permissions()
+
     def _delete_discount(self):
+        if getattr(self.window(), "_employee", {}).get("role") != "Manager":
+            QMessageBox.warning(self, "Access Denied", "Only managers can delete discounts.")
+            return
+
         if not self._current_discount_id: return
         
         reply = QMessageBox.question(self, 'Confirm', "Delete this discount?",
@@ -1702,12 +1744,10 @@ class CatalogRulesPage(CatalogRulesPageUI, _CatalogBase):
                 connection.close()
 
     def _save_discount(self):
-        # 1. Validate Permission
         if getattr(self.window(), "_employee", {}).get("role") != "Manager":
             QMessageBox.warning(self, "Access Denied", "Only managers can create or modify discounts.")
             return
 
-        # 2. Validate Inputs
         name = self.edDiscountName.text().strip()
         voucher = self.edVoucherCode.text().strip() or None
         if not name:
@@ -1733,7 +1773,6 @@ class CatalogRulesPage(CatalogRulesPageUI, _CatalogBase):
             
         max_val = max_amt if max_amt > 0 else None
 
-        # Gather checked categories
         checked_cats = []
         for i in range(self.lstCategories.count()):
             item = self.lstCategories.item(i)
@@ -1744,13 +1783,11 @@ class CatalogRulesPage(CatalogRulesPageUI, _CatalogBase):
             QMessageBox.warning(self, "Validation", "You must select at least one category for this discount.")
             return
 
-        # 3. Database Execution
         connection = get_connection()
         connection.autocommit = False
         cursor = connection.cursor()
 
         try:
-            # Check voucher uniqueness if provided
             if voucher:
                 cursor.execute("SELECT 1 FROM Discounts WHERE VoucherCode = ? AND DiscountID != ISNULL(?, 0)", 
                                (voucher, self._current_discount_id))
@@ -1771,7 +1808,6 @@ class CatalogRulesPage(CatalogRulesPageUI, _CatalogBase):
                     WHERE DiscountID=?
                 """, (name, start_date, end_date, pct, min_amt, max_val, voucher, self._current_discount_id))
 
-            # Sync CategoryDiscounts bridge table
             cursor.execute("DELETE FROM CategoryDiscounts WHERE DiscountID = ?", (self._current_discount_id,))
             for cat in checked_cats:
                 cursor.execute("INSERT INTO CategoryDiscounts (CategoryName, DiscountID) VALUES (?, ?)", 
@@ -1809,76 +1845,307 @@ class CustomersPage(CustomersPageUI, _CustomersBase):
         self._connect_signals()
 
     def _connect_signals(self):
-        # TODO: Connect btnSearch.clicked                       → self.populate_customers_table (filtered)
-        # TODO: Connect tblCustomers.itemSelectionChanged      → self._load_customer_form
-        # TODO: Connect btnNew.clicked                         → self._new_customer
-        # TODO: Connect btnDelete.clicked                      → self._delete_customer
-        # TODO: Connect btnSave.clicked                        → self._save_customer
-        pass
+        self.btnSearch.clicked.connect(self._handle_search)
+        self.cmbCustomerFilter.currentIndexChanged.connect(self._handle_search)
+        self.tblCustomers.itemSelectionChanged.connect(self._load_customer_form)
+        self.btnNew.clicked.connect(self._new_customer)
+        self.btnDelete.clicked.connect(self._delete_customer)
+        self.btnSave.clicked.connect(self._save_customer)
 
     def refresh(self):
         self.populate_customers_table()
+        self._apply_role_permissions()
+
+    def _apply_role_permissions(self):
+        """Enforces field and button permissions based on employee role."""
+        role = getattr(self.window(), "_employee", {}).get("role", "Manager")
+        is_auto = (self.lblCustomerId.text() == "(auto)")
+
+        if role == "Manager":
+            self.btnNew.setEnabled(True)
+            self.btnSave.setEnabled(True)
+            self.btnDelete.setEnabled(not is_auto)
+            self._set_fields_enabled(True)
+        elif role == "Cashier":
+            self.btnNew.setEnabled(True)
+            self.btnSave.setEnabled(is_auto)       # Can ONLY save when creating a NEW customer
+            self.btnDelete.setEnabled(False)      # Cashiers cannot delete customers
+            self._set_fields_enabled(is_auto)     # Fields editable ONLY for new customer creation
+        else:  # Stocker or unrecognised role
+            self.btnNew.setEnabled(False)
+            self.btnSave.setEnabled(False)
+            self.btnDelete.setEnabled(False)
+            self._set_fields_enabled(False)
+
+    def _set_fields_enabled(self, enabled: bool):
+        """Helper to toggle field editability."""
+        self.edFirstName.setReadOnly(not enabled)
+        self.edLastName.setReadOnly(not enabled)
+        self.edContact.setReadOnly(not enabled)
+        self.grpOnline.setEnabled(enabled)
+        self.edEmail.setReadOnly(not enabled)
+        self.edPassword.setReadOnly(not enabled)
+        self.grpLoyalty.setEnabled(enabled)
+        self.dteExpiry.setEnabled(enabled)
+        self.dspCashbackRate.setReadOnly(not enabled)
+
+    def _handle_search(self, *args):
+        search_text = self.edSearch.text().strip()
+        filter_type = self.cmbCustomerFilter.currentText()
+        self.populate_customers_table(search=search_text, customer_filter=filter_type)
 
     def populate_customers_table(self, search="", customer_filter="All customers"):
-        """
-        Fills tblCustomers from Customers LEFT JOIN LoyaltyCards.
-        Columns: ID | Name | Contact | Email | Registered | Card | Points
-        """
         connection = get_connection()
         cursor = connection.cursor()
 
-        # TODO: Write parameterised SQL query to fetch customers and loyalty card details
-        #       with optional search and account type filters.
-        cursor.execute("SELECT TOP 0 1, 2, 3, 4, 5, 6, 7")  # ← Replace with your query
+        query = """
+            SELECT 
+                c.CustomerID, 
+                c.FirstName + ' ' + c.LastName AS Name, 
+                ISNULL(c.Contact, '-') AS Contact, 
+                ISNULL(c.CustomerEmail, '-') AS CustomerEmail, 
+                c.RegDate, 
+                ISNULL(l.CardCode, 'No Card') AS Card, 
+                ISNULL(l.Points, 0) AS Points
+            FROM Customers c
+            LEFT JOIN LoyaltyCards l ON c.CustomerID = l.CustomerID
+            WHERE 1=1
+        """
+        params = []
+
+        if search:
+            query += " AND (c.FirstName LIKE ? OR c.LastName LIKE ? OR (c.FirstName + ' ' + c.LastName) LIKE ? OR c.CustomerEmail LIKE ? OR c.Contact LIKE ?)"
+            wildcard = f"%{search}%"
+            params.extend([wildcard, wildcard, wildcard, wildcard, wildcard])
+
+        filter_text = customer_filter.lower()
+        if "online" in filter_text:
+            query += " AND c.CustomerEmail IS NOT NULL"
+        elif "no card" in filter_text or "without" in filter_text:
+            query += " AND l.CardCode IS NULL"
+        elif "card" in filter_text or "holder" in filter_text:
+            query += " AND l.CardCode IS NOT NULL"
+
+        query += " ORDER BY c.CustomerID DESC"
+
+        cursor.execute(query, params)
         rows = cursor.fetchall()
         connection.close()
 
         _fill_table(self.tblCustomers, rows, stretch_col=1)
 
     def _load_customer_form(self):
-        """
-        TODO:
-        Read CustomerID from tblCustomers column 0.
-        Fill: lblCustomerId, edFirstName, edLastName, edContact, lblRegDate.
-        Write SQL query to fetch CustomerEmail from Customers and fill edEmail.
-        Write SQL query to fetch LoyaltyCards details for CustomerID and fill card fields
-        (lblCardCode, lblIssueDate, dteExpiry, lblPoints, lblCardStatus, dspCashbackRate).
-        """
-        pass
+        row = self.tblCustomers.currentRow()
+        if row < 0:
+            return
+
+        customer_id = int(self.tblCustomers.item(row, 0).text())
+        self.lblCustomerId.setText(str(customer_id))
+
+        connection = get_connection()
+        cursor = connection.cursor()
+
+        cursor.execute("SELECT FirstName, LastName, Contact, RegDate, CustomerEmail FROM Customers WHERE CustomerID = ?", (customer_id,))
+        cust = cursor.fetchone()
+        
+        if cust:
+            self.edFirstName.setText(cust.FirstName)
+            self.edLastName.setText(cust.LastName)
+            self.edContact.setText(cust.Contact if cust.Contact else "")
+            self.lblRegDate.setText(str(cust.RegDate))
+            
+            if cust.CustomerEmail:
+                self.grpOnline.setChecked(True)
+                self.edEmail.setText(cust.CustomerEmail)
+            else:
+                self.grpOnline.setChecked(False)
+                self.edEmail.clear()
+                
+            self.edPassword.clear()
+
+        cursor.execute("SELECT CardCode, IssueDate, ExpiryDate, Points, CashbackRate FROM LoyaltyCards WHERE CustomerID = ?", (customer_id,))
+        card = cursor.fetchone()
+
+        if card:
+            self.grpLoyalty.setChecked(True)
+            self.lblCardCode.setText(card.CardCode)
+            self.lblIssueDate.setText(str(card.IssueDate))
+            self.dteExpiry.setDate(QDate.fromString(str(card.ExpiryDate), "yyyy-MM-dd"))
+            self.lblPoints.setText(str(card.Points))
+            self.dspCashbackRate.setValue(float(card.CashbackRate))
+        else:
+            self.grpLoyalty.setChecked(False)
+            self.lblCardCode.setText("(auto)")
+            self.lblIssueDate.setText(QDate.currentDate().toString("yyyy-MM-dd"))
+            self.dteExpiry.setDate(QDate.currentDate().addYears(1))
+            self.lblPoints.setText("0")
+            self.dspCashbackRate.setValue(1.0)
+
+        connection.close()
+        self._apply_role_permissions()
 
     def _new_customer(self):
-        """TODO: Clear all customer form fields. Reset dspCashbackRate to 1.0. Uncheck grpOnline and grpLoyalty."""
-        pass
+        self.lblCustomerId.setText("(auto)")
+        self.edFirstName.clear()
+        self.edLastName.clear()
+        self.edContact.clear()
+        self.lblRegDate.setText(QDate.currentDate().toString("yyyy-MM-dd"))
+        
+        self.grpOnline.setChecked(False)
+        self.edEmail.clear()
+        self.edPassword.clear()
+        
+        self.grpLoyalty.setChecked(False)
+        self.lblCardCode.setText("(auto)")
+        self.lblIssueDate.setText(QDate.currentDate().toString("yyyy-MM-dd"))
+        self.dteExpiry.setDate(QDate.currentDate().addYears(1))
+        self.lblPoints.setText("0")
+        self.dspCashbackRate.setValue(1.0)
+        
+        self.tblCustomers.clearSelection()
+        self._apply_role_permissions()
 
     def _delete_customer(self):
-        """
-        TODO: Validate – lblCustomerId must show a real ID (not '(auto)').
-        QMessageBox.question to confirm.
-        Write SQL query to delete customer by CustomerID.
-        (LoyaltyCards cascade-delete automatically per the schema.)
-        Refresh table.
-        """
-        pass
+        role = getattr(self.window(), "_employee", {}).get("role", "Manager")
+        if role != "Manager":
+            QMessageBox.warning(self, "Access Denied", "Only managers can delete customer profiles.")
+            return
+
+        cust_id = self.lblCustomerId.text()
+        if cust_id == "(auto)":
+            return
+
+        reply = QMessageBox.question(self, 'Confirm Delete', f"Are you sure you want to delete Customer ID {cust_id}?",
+                                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+        
+        if reply == QMessageBox.StandardButton.Yes:
+            connection = get_connection()
+            cursor = connection.cursor()
+            try:
+                cursor.execute("DELETE FROM Customers WHERE CustomerID = ?", (int(cust_id),))
+                connection.commit()
+                self._new_customer()
+                self.refresh()
+            except Exception as e:
+                QMessageBox.critical(self, "Error", f"Could not delete customer.\n{e}")
+            finally:
+                connection.close()
 
     def _save_customer(self):
-        """
-        TODO: Validate before saving:
-        - FirstName and LastName must not be empty.
-        - TODO: Validate email format if grpOnline is checked (must contain @ and .).
-        - TODO: Validate password is not blank when creating a new online account.
-        - TODO: Validate ExpiryDate > today when issuing a new loyalty card.
+        role = getattr(self.window(), "_employee", {}).get("role", "Manager")
+        cust_id_str = self.lblCustomerId.text()
 
-        If lblCustomerId shows '(auto)' →
-            Write SQL query to INSERT new customer (hash password with hash_password).
-        Else →
-            Write SQL query to UPDATE customer information
-            (update PasswordHash only if new password was provided).
+        # Backend Role Guard
+        if role == "Stocker":
+            QMessageBox.warning(self, "Access Denied", "Stockers cannot create or update customer records.")
+            return
+        if role == "Cashier" and cust_id_str != "(auto)":
+            QMessageBox.warning(self, "Access Denied", "Cashiers can create new customers but cannot modify existing ones.")
+            return
 
-        If grpLoyalty.isChecked() and customer has no card yet:
-            Write SQL query to INSERT new loyalty card record (including CashbackRate = dspCashbackRate.value()).
-        Refresh table.
-        """
-        pass
+        first_name = self.edFirstName.text().strip()
+        last_name = self.edLastName.text().strip()
+        contact = self.edContact.text().strip() or None
+        
+        email = None
+        password = None
+        pwd_hash = None
+
+        if not first_name or not last_name:
+            QMessageBox.warning(self, "Validation", "First and Last Name are required.")
+            return
+
+        if self.grpOnline.isChecked():
+            email = self.edEmail.text().strip()
+            password = self.edPassword.text()
+            
+            if not email:
+                QMessageBox.warning(self, "Validation", "Email is required for online accounts.")
+                return
+            if not re.match(r"[^@]+@[^@]+\.[^@]+", email):
+                QMessageBox.warning(self, "Validation", "Invalid email format.")
+                return
+            if cust_id_str == "(auto)" and not password:
+                QMessageBox.warning(self, "Validation", "Password is required for new online accounts.")
+                return
+                
+            if password:
+                pwd_hash = hash_password(password)
+
+        if self.grpLoyalty.isChecked():
+            if self.dteExpiry.date() <= QDate.currentDate():
+                QMessageBox.warning(self, "Validation", "Loyalty Card expiry date must be in the future.")
+                return
+
+        connection = get_connection()
+        connection.autocommit = False
+        cursor = connection.cursor()
+
+        try:
+            if cust_id_str == "(auto)":
+                cursor.execute("""
+                    INSERT INTO Customers (CustomerEmail, PasswordHash, FirstName, LastName, Contact)
+                    OUTPUT inserted.CustomerID
+                    VALUES (?, ?, ?, ?, ?)
+                """, (email, pwd_hash, first_name, last_name, contact))
+                new_cust_id = cursor.fetchone()[0]
+                self.lblCustomerId.setText(str(new_cust_id))
+                cust_id = new_cust_id
+            else:
+                cust_id = int(cust_id_str)
+                if self.grpOnline.isChecked() and password:
+                    cursor.execute("""
+                        UPDATE Customers 
+                        SET CustomerEmail = ?, PasswordHash = ?, FirstName = ?, LastName = ?, Contact = ?
+                        WHERE CustomerID = ?
+                    """, (email, pwd_hash, first_name, last_name, contact, cust_id))
+                elif self.grpOnline.isChecked():
+                    cursor.execute("""
+                        UPDATE Customers 
+                        SET CustomerEmail = ?, FirstName = ?, LastName = ?, Contact = ?
+                        WHERE CustomerID = ?
+                    """, (email, first_name, last_name, contact, cust_id))
+                else:
+                    cursor.execute("""
+                        UPDATE Customers 
+                        SET CustomerEmail = NULL, PasswordHash = NULL, FirstName = ?, LastName = ?, Contact = ?
+                        WHERE CustomerID = ?
+                    """, (first_name, last_name, contact, cust_id))
+
+            if self.grpLoyalty.isChecked():
+                expiry = self.dteExpiry.date().toPyDate()
+                cashback = self.dspCashbackRate.value()
+                
+                if self.lblCardCode.text() == "(auto)":
+                    new_card_code = "LC-" + "".join(random.choices(string.ascii_uppercase + string.digits, k=7))
+                    cursor.execute("""
+                        INSERT INTO LoyaltyCards (CardCode, CustomerID, ExpiryDate, CashbackRate)
+                        VALUES (?, ?, ?, ?)
+                    """, (new_card_code, cust_id, expiry, cashback))
+                    self.lblCardCode.setText(new_card_code)
+                else:
+                    existing_code = self.lblCardCode.text()
+                    cursor.execute("""
+                        UPDATE LoyaltyCards 
+                        SET ExpiryDate = ?, CashbackRate = ?
+                        WHERE CardCode = ?
+                    """, (expiry, cashback, existing_code))
+
+            connection.commit()
+            QMessageBox.information(self, "Success", "Customer saved successfully.")
+            self.refresh()
+
+        except pyodbc.IntegrityError as e:
+            connection.rollback()
+            if 'UQ_Customers_Email' in str(e):
+                QMessageBox.warning(self, "Validation Error", "This email is already registered to another customer.")
+            else:
+                QMessageBox.critical(self, "Database Error", str(e))
+        except Exception as e:
+            connection.rollback()
+            QMessageBox.critical(self, "Error", str(e))
+        finally:
+            connection.close()
 
 
 # ===========================================================================
@@ -2083,40 +2350,105 @@ class EmployeesPage(EmployeesPageUI, _EmployeesBase):
         self._connect_signals()
 
     def _connect_signals(self):
-        # TODO: Connect edSearch.textChanged               → self.populate_employees_table (filtered)
-        # TODO: Connect cmbRoleFilter.currentIndexChanged  → same
-        # TODO: Connect tblEmployees.itemSelectionChanged  → self._load_employee_form
-        # TODO: Connect btnNew.clicked                     → self._new_employee
-        # TODO: Connect btnDelete.clicked                  → self._delete_employee
-        # TODO: Connect btnSave.clicked                    → self._save_employee
-        # TODO: Connect btnBrowsePicture.clicked           → self._browse_picture
-        pass
+        self.edSearch.textChanged.connect(self._handle_search)
+        self.cmbRoleFilter.currentIndexChanged.connect(self._handle_search)
+        self.tblEmployees.itemSelectionChanged.connect(self._load_employee_form)
+        self.btnNew.clicked.connect(self._new_employee)
+        self.btnDelete.clicked.connect(self._delete_employee)
+        self.btnSave.clicked.connect(self._save_employee)
+        self.btnBrowsePicture.clicked.connect(self._browse_picture)
 
     def refresh(self):
+        self.populate_roles_combo()
         self.populate_employees_table()
         self._load_category_access_list()
+        self._apply_role_permissions()
+
+    def _apply_role_permissions(self):
+        """Enforces field and button permissions based on employee role."""
+        role = getattr(self.window(), "_employee", {}).get("role", "Manager")
+        is_manager = (role == "Manager")
+
+        self.edName.setReadOnly(not is_manager)
+        self.edCnic.setReadOnly(not is_manager)
+        self.edEmail.setReadOnly(not is_manager)
+        self.edPhone.setReadOnly(not is_manager)
+        self.dteJoinDate.setEnabled(is_manager)
+        self.cmbRole.setEnabled(is_manager)
+        self.dspSalary.setReadOnly(not is_manager)
+        self.edPassword.setReadOnly(not is_manager)
+        self.lstCategoryAccess.setEnabled(is_manager)
+        self.btnBrowsePicture.setEnabled(is_manager)
+        
+        self.btnNew.setEnabled(is_manager)
+        self.btnDelete.setEnabled(is_manager)
+        self.btnSave.setEnabled(is_manager)
+
+    def populate_roles_combo(self):
+        roles = ["Cashier", "Stocker", "Manager"]
+
+        current_filter = self.cmbRoleFilter.currentText()
+        current_form_role = self.cmbRole.currentText()
+
+        self.cmbRoleFilter.blockSignals(True)
+        self.cmbRoleFilter.clear()
+        self.cmbRoleFilter.addItem("All roles")
+        for r in roles:
+            self.cmbRoleFilter.addItem(r)
+        filter_idx = self.cmbRoleFilter.findText(current_filter)
+        if filter_idx >= 0:
+            self.cmbRoleFilter.setCurrentIndex(filter_idx)
+        self.cmbRoleFilter.blockSignals(False)
+
+        self.cmbRole.blockSignals(True)
+        self.cmbRole.clear()
+        for r in roles:
+            self.cmbRole.addItem(r)
+        form_idx = self.cmbRole.findText(current_form_role)
+        if form_idx >= 0:
+            self.cmbRole.setCurrentIndex(form_idx)
+        self.cmbRole.blockSignals(False)
+
+    def _handle_search(self, *args):
+        search_text = self.edSearch.text().strip()
+        role_filter = self.cmbRoleFilter.currentText()
+        self.populate_employees_table(search=search_text, role_filter=role_filter)
 
     def populate_employees_table(self, search="", role_filter="All roles"):
-        """
-        Fills tblEmployees from Employees.
-        Columns: ID | Name | Role | Email | Phone | Joined
-        """
         connection = get_connection()
         cursor = connection.cursor()
 
-        # TODO: Write parameterised SQL query to fetch employees with optional filters
-        #       (search by name/CNIC, and role filter).
-        cursor.execute("SELECT TOP 0 1, 2, 3, 4, 5, 6")  # ← Replace with your query
+        query = """
+            SELECT 
+                EmployeeID, 
+                Name, 
+                Role, 
+                Email, 
+                ISNULL(PhoneNumber, '-') AS Phone, 
+                JoinDate
+            FROM Employees
+            WHERE 1=1
+        """
+        params = []
+
+        if search:
+            query += " AND (Name LIKE ? OR CNIC LIKE ? OR Email LIKE ? OR PhoneNumber LIKE ?)"
+            wildcard = f"%{search}%"
+            params.extend([wildcard, wildcard, wildcard, wildcard])
+
+        if role_filter and role_filter != "All roles":
+            query += " AND Role = ?"
+            params.append(role_filter)
+
+        query += " ORDER BY EmployeeID DESC"
+
+        cursor.execute(query, params)
         rows = cursor.fetchall()
         connection.close()
 
         _fill_table(self.tblEmployees, rows, stretch_col=1)
 
     def _load_category_access_list(self):
-        """
-        Populates lstCategoryAccess with all Categories (checkable items).
-        Called on refresh; checked items are updated per employee in _load_employee_form.
-        """
         connection = get_connection()
         cursor = connection.cursor()
         cursor.execute("SELECT CategoryName FROM Categories ORDER BY CategoryName")
@@ -2131,77 +2463,218 @@ class EmployeesPage(EmployeesPageUI, _EmployeesBase):
             self.lstCategoryAccess.addItem(item)
 
     def _load_employee_form(self):
-        """
-        TODO:
-        Read EmployeeID from tblEmployees column 0.
-        Write SQL query to fetch employee details by EmployeeID.
-        Fill: lblEmployeeId, edName, edCnic, edEmail, edPhone,
-              dteJoinDate, cmbRole, dspSalary.
-        Show thumbnail in lblProfilePicture if ProfilePicture path exists.
-        Leave edPassword blank (password should only be changed if user types a new one).
+        row = self.tblEmployees.currentRow()
+        if row < 0:
+            return
 
-        Write SQL query to fetch granted categories for EmployeeID from AccessCategory.
-        For each item in lstCategoryAccess, check it if the category is in the granted set.
-        """
-        pass
+        emp_id_item = self.tblEmployees.item(row, 0)
+        if not emp_id_item:
+            return
+
+        emp_id = int(emp_id_item.text())
+        self.lblEmployeeId.setText(str(emp_id))
+
+        connection = get_connection()
+        cursor = connection.cursor()
+
+        cursor.execute("""
+            SELECT Name, CNIC, Email, PhoneNumber, JoinDate, Role, Salary, ProfilePicture
+            FROM Employees
+            WHERE EmployeeID = ?
+        """, (emp_id,))
+        emp = cursor.fetchone()
+
+        if emp:
+            self.edName.setText(emp.Name)
+            self.edCnic.setText(emp.CNIC)
+            self.edEmail.setText(emp.Email)
+            self.edPhone.setText(emp.PhoneNumber if emp.PhoneNumber else "")
+            self.dteJoinDate.setDate(QDate.fromString(str(emp.JoinDate), "yyyy-MM-dd"))
+            
+            role_idx = self.cmbRole.findText(emp.Role)
+            if role_idx >= 0:
+                self.cmbRole.setCurrentIndex(role_idx)
+
+            self.dspSalary.setValue(float(emp.Salary))
+            self.edPassword.clear()
+
+            self._picture_path = emp.ProfilePicture
+            if self._picture_path and os.path.exists(self._picture_path):
+                pixmap = QPixmap(self._picture_path).scaled(100, 100, Qt.AspectRatioMode.KeepAspectRatio)
+                self.lblProfilePicture.setPixmap(pixmap)
+            else:
+                self.lblProfilePicture.setText("No Image")
+
+        cursor.execute("SELECT CategoryName FROM AccessCategory WHERE EmployeeID = ?", (emp_id,))
+        granted_cats = {r[0] for r in cursor.fetchall()}
+        connection.close()
+
+        for i in range(self.lstCategoryAccess.count()):
+            item = self.lstCategoryAccess.item(i)
+            if item.text() in granted_cats:
+                item.setCheckState(Qt.CheckState.Checked)
+            else:
+                item.setCheckState(Qt.CheckState.Unchecked)
+
+        self._apply_role_permissions()
 
     def _new_employee(self):
-        """TODO: Clear all employee form fields. Uncheck all items in lstCategoryAccess."""
-        pass
+        if getattr(self.window(), "_employee", {}).get("role", "Manager") != "Manager":
+            QMessageBox.warning(self, "Access Denied", "Only managers can add new employees.")
+            return
+
+        self.lblEmployeeId.setText("(auto)")
+        self.edName.clear()
+        self.edCnic.clear()
+        self.edEmail.clear()
+        self.edPhone.clear()
+        self.dteJoinDate.setDate(QDate.currentDate())
+        self.cmbRole.setCurrentIndex(0)
+        self.dspSalary.setValue(0.0)
+        self.edPassword.clear()
+        self._picture_path = None
+        self.lblProfilePicture.setText("No Image")
+
+        for i in range(self.lstCategoryAccess.count()):
+            self.lstCategoryAccess.item(i).setCheckState(Qt.CheckState.Unchecked)
+
+        self.tblEmployees.clearSelection()
+        self._apply_role_permissions()
 
     def _delete_employee(self):
-        """
-        TODO: Validate – lblEmployeeId must show a real ID.
-        QMessageBox.question to confirm.
-        Write SQL query to delete employee by EmployeeID.
-        Refresh table.
-        """
-        pass
+        if getattr(self.window(), "_employee", {}).get("role", "Manager") != "Manager":
+            QMessageBox.warning(self, "Access Denied", "Only managers can delete employee records.")
+            return
+
+        emp_id_str = self.lblEmployeeId.text()
+        if emp_id_str == "(auto)":
+            return
+
+        emp_id = int(emp_id_str)
+        reply = QMessageBox.question(
+            self, 
+            'Confirm Delete', 
+            f"Are you sure you want to delete Employee ID {emp_id}?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+        )
+
+        if reply == QMessageBox.StandardButton.Yes:
+            connection = get_connection()
+            cursor = connection.cursor()
+            try:
+                cursor.execute("DELETE FROM Employees WHERE EmployeeID = ?", (emp_id,))
+                connection.commit()
+                self.refresh()
+                self._new_employee()
+                QMessageBox.information(self, "Success", "Employee deleted successfully.")
+            except Exception as e:
+                QMessageBox.critical(self, "Error", f"Could not delete employee.\n{e}")
+            finally:
+                connection.close()
 
     def _save_employee(self):
-        """
-        TODO: Validate before saving:
-        - Name, CNIC, Email, Role must not be empty.
-        - TODO: Validate CNIC format: must match #####-#######-# (was a CHECK constraint).
-              import re; re.fullmatch(r'\\d{5}-\\d{7}-\\d', cnic)
-        - TODO: Validate Email format – must contain @ and . (was a CHECK constraint).
-        - TODO: Validate Salary >= 0 (was a CHECK constraint).
-        - TODO: Validate Role is one of: 'Cashier', 'Stocker', 'Manager' (was a CHECK constraint).
-        - CNIC and Email must be unique (query DB to check before INSERT).
+        if getattr(self.window(), "_employee", {}).get("role", "Manager") != "Manager":
+            QMessageBox.warning(self, "Access Denied", "Only managers can create or modify employees.")
+            return
 
-        Password handling with bcrypt:
-        - If lblEmployeeId shows '(auto)' → edPassword must not be empty.
-              initial_hash = hash_password(edPassword.text())
-        - If editing → only update PasswordHash if edPassword.text() is not empty.
-              updated_hash = hash_password(edPassword.text())
+        emp_id_str = self.lblEmployeeId.text()
+        name = self.edName.text().strip()
+        cnic = self.edCnic.text().strip()
+        email = self.edEmail.text().strip()
+        phone = self.edPhone.text().strip() or None
+        join_date = self.dteJoinDate.date().toPyDate()
+        role = self.cmbRole.currentText().strip()
+        salary = self.dspSalary.value()
+        password = self.edPassword.text()
 
-        If lblEmployeeId shows '(auto)' →
-            Write SQL query to INSERT new employee with hashed password.
-            Retrieve newly generated EmployeeID using SCOPE_IDENTITY().
-        Else →
-            Write SQL query to UPDATE employee record
-            (update PasswordHash only if a new password was provided).
+        if not name:
+            QMessageBox.warning(self, "Validation", "Name is required.")
+            return
+        if not cnic or not re.fullmatch(r'\d{5}-\d{7}-\d', cnic):
+            QMessageBox.warning(self, "Validation", "CNIC must be in format #####-#######-#.")
+            return
+        if not email or not re.match(r'[^@]+@[^@]+\.[^@]+', email):
+            QMessageBox.warning(self, "Validation", "Valid email address is required.")
+            return
+        if salary < 0:
+            QMessageBox.warning(self, "Validation", "Salary cannot be negative.")
+            return
+        if role not in ['Cashier', 'Stocker', 'Manager']:
+            QMessageBox.warning(self, "Validation", "Invalid Role selected.")
+            return
 
-        Sync AccessCategory:
-            - Write SQL query to delete existing category access entries for this employee.
-            - For each checked item in lstCategoryAccess, write SQL query to insert access entry.
+        if emp_id_str == "(auto)" and not password:
+            QMessageBox.warning(self, "Validation", "Password is required for new employees.")
+            return
 
-        Commit and refresh table.
-        """
-        pass
+        checked_cats = []
+        for i in range(self.lstCategoryAccess.count()):
+            item = self.lstCategoryAccess.item(i)
+            if item.checkState() == Qt.CheckState.Checked:
+                checked_cats.append(item.text())
+
+        connection = get_connection()
+        connection.autocommit = False
+        cursor = connection.cursor()
+
+        try:
+            if emp_id_str == "(auto)":
+                pwd_hash = hash_password(password)
+                cursor.execute("""
+                    INSERT INTO Employees (Name, CNIC, Email, PasswordHash, PhoneNumber, JoinDate, Role, Salary, ProfilePicture)
+                    OUTPUT inserted.EmployeeID
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, (name, cnic, email, pwd_hash, phone, join_date, role, salary, self._picture_path))
+                emp_id = cursor.fetchone()[0]
+                self.lblEmployeeId.setText(str(emp_id))
+            else:
+                emp_id = int(emp_id_str)
+                if password:
+                    pwd_hash = hash_password(password)
+                    cursor.execute("""
+                        UPDATE Employees
+                        SET Name = ?, CNIC = ?, Email = ?, PasswordHash = ?, PhoneNumber = ?, JoinDate = ?, Role = ?, Salary = ?, ProfilePicture = ?
+                        WHERE EmployeeID = ?
+                    """, (name, cnic, email, pwd_hash, phone, join_date, role, salary, self._picture_path, emp_id))
+                else:
+                    cursor.execute("""
+                        UPDATE Employees
+                        SET Name = ?, CNIC = ?, Email = ?, PhoneNumber = ?, JoinDate = ?, Role = ?, Salary = ?, ProfilePicture = ?
+                        WHERE EmployeeID = ?
+                    """, (name, cnic, email, phone, join_date, role, salary, self._picture_path, emp_id))
+
+            cursor.execute("DELETE FROM AccessCategory WHERE EmployeeID = ?", (emp_id,))
+            for cat in checked_cats:
+                cursor.execute("INSERT INTO AccessCategory (EmployeeID, CategoryName) VALUES (?, ?)", (emp_id, cat))
+
+            connection.commit()
+            QMessageBox.information(self, "Success", "Employee saved successfully.")
+            self.refresh()
+
+        except pyodbc.IntegrityError as e:
+            connection.rollback()
+            err_str = str(e)
+            if 'UQ_Employees_CNIC' in err_str:
+                QMessageBox.warning(self, "Validation Error", "This CNIC is already registered to another employee.")
+            elif 'UQ_Employees_Email' in err_str:
+                QMessageBox.warning(self, "Validation Error", "This Email is already registered to another employee.")
+            else:
+                QMessageBox.critical(self, "Database Error", err_str)
+        except Exception as e:
+            connection.rollback()
+            QMessageBox.critical(self, "Error", str(e))
+        finally:
+            connection.close()
 
     def _browse_picture(self):
-        """
-        TODO:
-        from PyQt6.QtWidgets import QFileDialog
-        path, _ = QFileDialog.getOpenFileName(self, "Select Picture", "", "Images (*.png *.jpg *.jpeg)")
+        if getattr(self.window(), "_employee", {}).get("role", "Manager") != "Manager":
+            return
+        path, _ = QFileDialog.getOpenFileName(self, "Select Profile Picture", "", "Images (*.png *.jpg *.jpeg)")
         if path:
             self._picture_path = path
-            from PyQt6.QtGui import QPixmap
-            self.lblProfilePicture.setPixmap(QPixmap(path).scaled(100, 100, Qt.AspectRatioMode.KeepAspectRatio))
-        """
-        pass
-
+            pixmap = QPixmap(path).scaled(100, 100, Qt.AspectRatioMode.KeepAspectRatio)
+            self.lblProfilePicture.setPixmap(pixmap)
+            
 
 # ===========================================================================
 # MAIN WINDOW  (main_window.ui)
