@@ -966,15 +966,11 @@ class RefundsPage(RefundsPageUI, _RefundsBase):
             except (ValueError, TypeError):
                 allowed_days = 0
                 
-            # 3. If it's 0 days old, or less than the allowed days, it's valid
-            # (We also allow negative days in case of minor timezone mismatches)
-            if days_since_order <= allowed_days:
-                within_period = "Yes"
-            else:
-                within_period = "No"
+            # 3. Validate return window
+            within_period = "Yes" if days_since_order <= allowed_days else "No"
             
             # Columns: Barcode | Product | Qty Sold | Already Returned | Return Qty | Price Paid | Within Return Period
-            insert_row_data(self.tblReturnItems, row_idx, [
+            row_values = [
                 item.Barcode, 
                 item.Name, 
                 item.QtySold, 
@@ -982,11 +978,21 @@ class RefundsPage(RefundsPageUI, _RefundsBase):
                 0,  # Default Return Qty to 0
                 float(item.PricePaid), 
                 within_period
-            ])
+            ]
+            insert_row_data(self.tblReturnItems, row_idx, row_values)
 
+            # Make ONLY column 4 (Return Qty) editable
+            for col_idx in range(len(row_values)):
+                cell_item = self.tblReturnItems.item(row_idx, col_idx)
+                if cell_item is not None:
+                    if col_idx == 4:
+                        cell_item.setFlags(cell_item.flags() | Qt.ItemFlag.ItemIsEditable)
+                    else:
+                        cell_item.setFlags(cell_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+        
     def _issue_refund(self):
         """
-        MT3 — Issue Refund with Transaction Ledger integration
+        MT3 — Issue Refund
         """
         # 1. Validate the table has data
         if self.tblReturnItems.rowCount() == 0:
@@ -999,6 +1005,7 @@ class RefundsPage(RefundsPageUI, _RefundsBase):
 
         for r in range(self.tblReturnItems.rowCount()):
             barcode = self.tblReturnItems.item(r, 0).text()
+            name = self.tblReturnItems.item(r, 1).text()
             qty_sold = int(self.tblReturnItems.item(r, 2).text())
             already_returned = int(self.tblReturnItems.item(r, 3).text())
             
@@ -1008,22 +1015,26 @@ class RefundsPage(RefundsPageUI, _RefundsBase):
             except ValueError:
                 return_qty = 0
 
+            if return_qty < 0:
+                QMessageBox.warning(self, "Validation Error", f"Return quantity for {name} cannot be negative.")
+                return
+
             price_paid = float(self.tblReturnItems.item(r, 5).text())
             within_period = self.tblReturnItems.item(r, 6).text()
 
             # 2. Validate constraints and Calculate Amount
             if return_qty > 0:
                 if return_qty > (qty_sold - already_returned):
-                    QMessageBox.warning(self, "Validation Error", f"Return quantity for {barcode} exceeds eligible amount.")
+                    QMessageBox.warning(self, "Validation Error", f"Return quantity for {name} exceeds eligible amount.")
                     return
                 if within_period != "Yes":
-                    QMessageBox.warning(self, "Validation Error", f"Item {barcode} is past its allowed return period.")
+                    QMessageBox.warning(self, "Validation Error", f"Item {name} is past its allowed return period.")
                     return
                 
                 # Pro-rata calculation of the refund amount
-                line_amount = price_paid * (return_qty / qty_sold)
-                total_refund_amount += line_amount
-                refund_items.append((barcode, return_qty, line_amount))
+                ret_amount = price_paid * (return_qty / qty_sold)
+                total_refund_amount += ret_amount
+                refund_items.append((barcode, return_qty, ret_amount))
 
         if not refund_items:
             QMessageBox.warning(self, "Notice", "All Return Qty values are 0. Nothing to refund.")
@@ -1037,7 +1048,6 @@ class RefundsPage(RefundsPageUI, _RefundsBase):
         cursor = connection.cursor()
 
         try:
-            # Step A: Log the ledger transaction
             cursor.execute(
                 "INSERT INTO Transactions (OrderID, TransactionDate, Type, Amount) OUTPUT inserted.TransactionID VALUES (?, GETDATE(), 'Refund', ?)",
                 (order_id, total_refund_amount)
@@ -1045,17 +1055,17 @@ class RefundsPage(RefundsPageUI, _RefundsBase):
             new_txn_id = cursor.fetchone()[0]
             self.lblRefundId.setText(str(new_txn_id))
 
-            # Step B: Restore Inventory and update OrderItems tracker
+            # Restore Inventory and update OrderItems tracker
             for barcode, ret_qty, _ in refund_items:
                 cursor.execute("UPDATE Products SET StockQty = StockQty + ? WHERE Barcode = ?", (ret_qty, barcode))
                 
-                # We update ReturnQty in OrderItems so it blocks future double-refunds
+                # We update ReturnQty in OrderItems so it blocks future double refunds
                 cursor.execute(
                     "UPDATE OrderItems SET ReturnQty = ISNULL(ReturnQty, 0) + ? WHERE OrderID = ? AND Barcode = ?", 
                     (ret_qty, order_id, barcode)
                 )
 
-            # 5. Commit
+            # Commit
             connection.commit()
             QMessageBox.information(self, "Success", f"Refund issued successfully!\nTransaction ID: {new_txn_id}\nTotal Refund: Rs. {total_refund_amount:.2f}")
             
@@ -1387,21 +1397,23 @@ class CatalogRulesPage(CatalogRulesPageUI, _CatalogBase):
         self._connect_signals()
 
     def _connect_signals(self):
+        # categories page
         self.tblCategories.itemSelectionChanged.connect(self._load_category_form)
         self.btnCatNew.clicked.connect(self._new_category)
         self.btnCatDelete.clicked.connect(self._delete_category)
         self.btnCatSave.clicked.connect(self._save_category)
-        
+
+        # discounts page
         self.tblDiscounts.itemSelectionChanged.connect(self._load_discount_form)
         self.btnDiscNew.clicked.connect(self._new_discount)
         self.btnDiscDelete.clicked.connect(self._delete_discount)
         self.btnDiscSave.clicked.connect(self._save_discount)
 
     def refresh(self):
+        self._apply_role_permissions()
         self.populate_categories_table()
         self.populate_discounts_table()
         self._populate_category_list()
-        self._apply_role_permissions()
 
     def _apply_role_permissions(self):
         """Disables editing capabilities for non-Managers."""
@@ -1463,14 +1475,11 @@ class CatalogRulesPage(CatalogRulesPageUI, _CatalogBase):
             item.setCheckState(Qt.CheckState.Unchecked)
             self.lstCategories.addItem(item)
 
-    # --- CATEGORIES LOGIC ---
+    # CATEGORIES
 
     def _load_category_form(self):
         row = self.tblCategories.currentRow()
         if row < 0: return
-        
-        role = getattr(self.window(), "_employee", {}).get("role", "Manager")
-        is_manager = (role == "Manager")
 
         cat_name = self.tblCategories.item(row, 0).text()
         return_period = int(self.tblCategories.item(row, 1).text())
@@ -1482,7 +1491,7 @@ class CatalogRulesPage(CatalogRulesPageUI, _CatalogBase):
         self.dspTaxRate.setValue(tax_rate)
         self.spnBuyLimit.setValue(buy_limit)
         
-        self.edCategoryName.setReadOnly(True)  # Primary key is always read-only on edit
+        self.edCategoryName.setReadOnly(True) # name is primary key so we cannot change it 
         self._apply_role_permissions()
 
     def _new_category(self):
@@ -1770,7 +1779,7 @@ class CustomersPage(CustomersPageUI, _CustomersBase):
             self.btnSave.setEnabled(is_auto)       # Can ONLY save when creating a NEW customer
             self.btnDelete.setEnabled(False)      # Cashiers cannot delete customers
             self._set_fields_enabled(is_auto)     # Fields editable ONLY for new customer creation
-        else:  # Stocker or unrecognised role
+        else:  # Stocker
             self.btnNew.setEnabled(False)
             self.btnSave.setEnabled(False)
             self.btnDelete.setEnabled(False)
