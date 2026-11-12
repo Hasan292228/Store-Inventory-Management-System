@@ -157,6 +157,7 @@ def append_row_data(table_widget, data_list):
     if len(data_list) > 4 and table_widget.item(current_rows, 4):
         table_widget.item(current_rows, 4).setData(Qt.ItemDataRole.UserRole, float(data_list[4]))
     return current_rows
+
 # ===========================================================================
 # LOGIN DIALOG  (login.ui)
 # Widgets: edEmail, edPassword, chkShowPassword, lblError, btnLogin, btnCancel
@@ -250,8 +251,6 @@ class SalePage(SalePageUI, _SaleBase):
             main_window.navList.setCurrentRow(5)
         else:
             print("Error: 'navList' is not an attribute of the top-level window.")
-
-
 
     def refresh(self):
         """Called when this page becomes visible."""
@@ -371,6 +370,7 @@ class SalePage(SalePageUI, _SaleBase):
         self._total_amt = 0
         self.cashback = 0
         self.loyaltycard = None
+
     def _find_customer(self):
         """
         Looks up customer and loyalty card details by card code.
@@ -396,6 +396,7 @@ class SalePage(SalePageUI, _SaleBase):
 
         else:
             self.lblCustomerName.setText("Incorrect Card")
+
     def _apply_points(self):
         """
         Redeems loyalty points: validates against available balance, converts
@@ -677,11 +678,6 @@ class SalesHistoryPage(SalesHistPageUI, _SalesHistBase):
         _fill_table(self.tblSales, rows, stretch_col=1)
 
     def _search_sales(self):
-        """
-        TODO:
-        Read dteFrom, dteTo, cmbSaleTypeFilter, cmbPaymentFilter, edSearch.
-        Call self.populate_sales_table(...) passing the filter values.
-        """
         from_date = self.dteFrom.date().toPyDate()
         to_date = self.dteTo.date().toPyDate()
         SaleTypeFilter = self.cmbSaleTypeFilter.currentText().strip()
@@ -690,14 +686,6 @@ class SalesHistoryPage(SalesHistPageUI, _SalesHistBase):
         self.populate_sales_table(from_date,to_date,SaleTypeFilter,PaymentFilter,Search)
 
     def _load_sale_detail(self):
-        """
-        TODO:
-        1.  Get selected row: row = self.tblSales.currentRow()
-        2.  Read OrderID from column 0.
-        3.  Write SQL query to fetch purchased items for this OrderID and fill tblSaleInfoItems.
-        4.  Write SQL query to fetch order and payment details for this OrderID and fill detail labels
-            (lblDetStatus, lblDetAddress, lblDetPayment, lblDetTotal).
-        """
         row = self.tblSales.currentRow()
         item = self.tblSales.item(row,0)
         if item == None:
@@ -726,13 +714,6 @@ class SalesHistoryPage(SalesHistPageUI, _SalesHistBase):
         self.lblDetTotal.setText(str(float(details.Amount)))
 
     def _mark_delivered(self):
-        """
-        TODO:
-        1.  Get selected OrderID from tblSales.
-        2.  TODO: Validate – only orders with Status = 'Shipped' can be marked Delivered.
-        3.  Write SQL query to update Orders status to 'Delivered' for this OrderID.
-        4.  Refresh the table.
-        """
         row = self.tblSales.currentRow()
         item = self.tblSales.item(row,0)
         if item == None:
@@ -753,13 +734,6 @@ class SalesHistoryPage(SalesHistPageUI, _SalesHistBase):
             QMessageBox.information(None, "Notice", "Only Shipped Items Can Be Marked Delivered")
 
     def _mark_paid(self):
-        """
-        TODO:
-        1.  Get selected OrderID from tblSales.
-        2.  TODO: Validate – only orders with PaymentStatus = 'Pending' can be marked Paid.
-        3.  Write SQL query to update Payments status to 'Completed' for this OrderID.
-        4.  Refresh the table.
-        """
         row = self.tblSales.currentRow()
         item = self.tblSales.item(row,0)
         if item == None:
@@ -780,12 +754,6 @@ class SalesHistoryPage(SalesHistPageUI, _SalesHistBase):
             QMessageBox.information(None, "Notice", "Only Pending Payment Can be Marked as Completed")
 
     def _open_refund(self):
-        """
-        TODO:
-        Read selected OrderID from tblSales and navigate the sidebar
-        (index 2 in pageStack) to the Refunds page, pre-filling edSaleId.
-        Access MainWindow via self.window().refunds_page.edSaleId.setText(...)
-        """
         row = self.tblSales.currentRow()
         item = self.tblSales.item(row,0)
         if item == None:
@@ -875,7 +843,6 @@ class SalesHistoryPage(SalesHistPageUI, _SalesHistBase):
             doc.print(printer)
 
 
-
 # ===========================================================================
 # PAGE 2 – Refunds  (refunds_page.ui)
 # Widgets: edSaleId, btnLookupSale, lblSaleSummary,
@@ -907,8 +874,6 @@ class RefundsPage(RefundsPageUI, _RefundsBase):
         connection = get_connection()
         cursor = connection.cursor()
 
-        # TODO: Write SQL query to fetch refund transactions history
-        #       with product details and quantities.
         query = """
             SELECT 
                 t.TransactionID, 
@@ -948,7 +913,7 @@ class RefundsPage(RefundsPageUI, _RefundsBase):
         connection = get_connection()
         cursor = connection.cursor()
 
-        # 1 & 2. Verify OrderID and Load Order Details
+        # Verify OrderID and Load Order Details
         cursor.execute("SELECT OrderDate, TotalAmt, Status FROM Orders WHERE OrderID = ?", (order_id,))
         order_row = cursor.fetchone()
         if not order_row:
@@ -961,7 +926,6 @@ class RefundsPage(RefundsPageUI, _RefundsBase):
         self.lblSaleSummary.setText(f"Date: {order_date} | Total: Rs. {total_amt:.2f} | Status: {order_row.Status}")
 
         # 3. Load Line Items & Calculate Return Eligibility
-        # Assuming we track Already Returned inside OrderItems to keep the ERD clean
         query = """
             SELECT 
                 oi.Barcode, 
@@ -2093,6 +2057,7 @@ class CustomersPage(CustomersPageUI, _CustomersBase):
 #          btnSupNew, btnSupDelete, btnSupSave
 # ===========================================================================
 
+
 class SuppliersPage(SuppliersPageUI, _SuppliersBase):
 
     def __init__(self, parent=None):
@@ -3040,7 +3005,6 @@ def main():
     window = MainWindow(employee=login.current_employee)
     window.show()
     sys.exit(app.exec())
-
 
 if __name__ == "__main__":
     main()
