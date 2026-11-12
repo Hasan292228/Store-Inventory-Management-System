@@ -688,6 +688,7 @@ class SalesHistoryPage(SalesHistPageUI, _SalesHistBase):
         PaymentFilter = self.cmbPaymentFilter.currentText().strip()
         Search = self.edSearch.text().strip()
         self.populate_sales_table(from_date,to_date,SaleTypeFilter,PaymentFilter,Search)
+
     def _load_sale_detail(self):
         """
         TODO:
@@ -723,6 +724,7 @@ class SalesHistoryPage(SalesHistPageUI, _SalesHistBase):
             self.lblDetAddress.setText("-")
         self.lblDetPayment.setText(details.Type)
         self.lblDetTotal.setText(str(float(details.Amount)))
+
     def _mark_delivered(self):
         """
         TODO:
@@ -803,7 +805,7 @@ class SalesHistoryPage(SalesHistPageUI, _SalesHistBase):
             
         id_item = self.tblSales.item(row, 0)
         date_item = self.tblSales.item(row, 1)
-        total_item = self.tblSales.item(row, 2) 
+        total_item = self.tblSales.item(row, 3)
         
         if id_item is None or date_item is None or total_item is None:
             return
@@ -1123,10 +1125,11 @@ class ProductsPage(ProductsPageUI, _ProductsBase):
         self._connect_signals()
 
     def _connect_signals(self):
-        # TODO: Connect dspCostPrice/dspSalePrice valueChanged → update lblMargin live
-        self.edSearch.textChanged.connect(self.populate_products_table)
-        self.cmbCategoryFilter.currentIndexChanged.connect(lambda: self.populate_products_table(category=self.cmbCategoryFilter.currentText()))
-        self.chkLowStock.toggled.connect(lambda checked: self.populate_products_table(low_stock=checked))
+        self.dspCostPrice.valueChanged.connect(self._update_margin_label)
+        self.dspSalePrice.valueChanged.connect(self._update_margin_label)
+        self.edSearch.textChanged.connect(self._handle_product_search)
+        self.cmbCategoryFilter.currentIndexChanged.connect(self._handle_product_search)
+        self.chkLowStock.toggled.connect(self._handle_product_search)
         self.tblProducts.itemSelectionChanged.connect(self._load_product_form)
         self.btnNew.clicked.connect(self._new_product)
         self.btnDelete.clicked.connect(self._delete_product)
@@ -1139,32 +1142,6 @@ class ProductsPage(ProductsPageUI, _ProductsBase):
         self._apply_role_permissions()
 
     def _apply_role_permissions(self, is_new = False):
-        """
-        Enforces role-based permissions on the product details panel:
-        - Manager: Can edit all details (name, category, cost, sale price, stock, reorder level, warranty, image),
-          and click New, Delete, and Save.
-        - Cashier / Stocker: View-only. Can click and inspect products, but cannot edit fields or save changes.
-
-        TODO:
-        1. Get the current user's role:
-               role = getattr(self.window(), "_employee", {}).get("role", "")
-               is_manager = (role == "Manager")
-        2. Set input field editability based on is_manager:
-               self.edBarcode.setReadOnly(True)  # Barcode is always read-only when viewing
-               self.edName.setReadOnly(not is_manager)
-               self.cmbCategory.setEnabled(is_manager)
-               self.pteDescription.setReadOnly(not is_manager)
-               self.btnBrowseImage.setEnabled(is_manager)
-               self.dspCostPrice.setReadOnly(not is_manager)
-               self.dspSalePrice.setReadOnly(not is_manager)
-               self.spnStockQty.setReadOnly(not is_manager)
-               self.spnPreorderAmt.setReadOnly(not is_manager)
-               self.spnWarranty.setReadOnly(not is_manager)
-        3. Enable or disable management action buttons:
-               self.btnNew.setEnabled(is_manager)
-               self.btnDelete.setEnabled(is_manager)
-               self.btnSave.setEnabled(is_manager)
-        """
         role = getattr(self.window(), "_employee", {}).get("role", "")
         is_manager = (role == "Manager")
         self.edBarcode.setReadOnly(not (is_manager and is_new))
@@ -1180,6 +1157,22 @@ class ProductsPage(ProductsPageUI, _ProductsBase):
         self.btnNew.setEnabled(is_manager)
         self.btnDelete.setEnabled(is_manager)
         self.btnSave.setEnabled(is_manager)
+
+    def _handle_product_search(self, *args):
+        self.populate_products_table(
+            search=self.edSearch.text().strip(),
+            category=self.cmbCategoryFilter.currentText(),
+            low_stock=self.chkLowStock.isChecked()
+        )
+
+    def _update_margin_label(self):
+        cost = self.dspCostPrice.value()
+        sale = self.dspSalePrice.value()
+        if cost > 0:
+            margin = round(((sale - cost) / cost) * 100, 2)
+            self.lblMargin.setText(f"Profit Margin: {margin} %")
+        else:
+            self.lblMargin.setText("Profit Margin: N/A")
 
     def populate_categories_combo(self):
         """Loads Categories into cmbCategoryFilter and cmbCategory (form)."""
@@ -1225,47 +1218,43 @@ class ProductsPage(ProductsPageUI, _ProductsBase):
         _fill_table(self.tblProducts, rows, stretch_col=1)
 
     def _load_product_form(self):
-        """
-        TODO:
-        1. Read Barcode from tblProducts column 0.
-        2. Write SQL query to fetch full product details by Barcode.
-        3. Populate detail panel widgets:
-               edBarcode, edName, cmbCategory, pteDescription,
-               dspCostPrice, dspSalePrice, spnStockQty, spnPreorderAmt, spnWarranty.
-        4. Show image thumbnail in lblImagePreview if Image path exists.
-        5. Update lblMargin to show (SalePrice - CostPrice) / CostPrice * 100 %.
-        6. TODO: Call self._apply_role_permissions() so inputs remain disabled for Cashier/Stocker
-           and enabled for Manager.
-        """
         row = self.tblProducts.currentRow()
-        item = self.tblProducts.item(row,0)
-        if item == None:
+        item = self.tblProducts.item(row, 0)
+        if item is None:
             return
-        barcode = int(item.data(0))
+
+        barcode = str(item.text()).strip()
         connection = get_connection()
         cursor = connection.cursor()
-        cursor.execute("SELECT * from Products where Barcode = ?", (barcode,))
+        cursor.execute("""
+            SELECT Barcode, Name, Description, Image, CostPrice, SalePrice,
+                   StockQty, PreorderAmt, WarrantyPeriod, CategoryName
+            FROM Products WHERE Barcode = ?
+        """, (barcode,))
         p_info = cursor.fetchone()
         connection.close()
-        if p_info != None:
-            self.edBarcode.setText(str(barcode))
-            self.edName.setText(p_info[1])
-            index = self.cmbCategory.findText(p_info[9], Qt.MatchFlag.MatchExactly)
+
+        if p_info is not None:
+            self.edBarcode.setText(str(p_info[0]))
+            self.edName.setText(str(p_info[1]))
+            index = self.cmbCategory.findText(str(p_info[9]), Qt.MatchFlag.MatchExactly)
             if index >= 0:
                 self.cmbCategory.setCurrentIndex(index)
-            self.pteDescription.setPlainText(p_info[2])
-            self.dspCostPrice.setValue(p_info[4])
-            self.dspSalePrice.setValue(p_info[5])
-            self.spnStockQty.setValue(p_info[6])
-            self.spnPreorderAmt.setValue(p_info[7])
-            self.spnWarranty.setValue(p_info[8])
-            self.lblMargin.setText("Profit Margin: "+str(round((p_info[5]-p_info[4])/p_info[4] * 100,2)) + " %")
+            self.pteDescription.setPlainText(p_info[2] or "")
+            self.dspCostPrice.setValue(float(p_info[4]))
+            self.dspSalePrice.setValue(float(p_info[5]))
+            self.spnStockQty.setValue(int(p_info[6]))
+            self.spnPreorderAmt.setValue(int(p_info[7]))
+            self.spnWarranty.setValue(int(p_info[8]))
+            self._update_margin_label()
+
             image_path_raw = p_info[3]
+            self._image_path = image_path_raw
             if image_path_raw:
-                clean_relative = image_path_raw.lstrip("/") 
+                clean_relative = image_path_raw.lstrip("/")
                 current_script_directory = os.path.dirname(os.path.abspath(__file__))
                 full_path = os.path.normpath(os.path.join(current_script_directory, clean_relative))
-                
+
                 if os.path.exists(full_path):
                     pixmap = QPixmap(full_path).scaled(250, 250, Qt.AspectRatioMode.KeepAspectRatio)
                     if not pixmap.isNull():
@@ -1283,16 +1272,6 @@ class ProductsPage(ProductsPageUI, _ProductsBase):
         self._apply_role_permissions()
 
     def _new_product(self):
-        """
-        TODO:
-        1. TODO: Validate permission – only Manager can create products:
-               if getattr(self.window(), "_employee", {}).get("role") != "Manager":
-                   QMessageBox.warning(self, "Access Denied", "Only managers can add new products.")
-                   return
-        2. Clear all form fields.
-        3. edBarcode.setReadOnly(False) so the manager can enter a new unique barcode.
-        4. Ensure other fields are editable (self._apply_role_permissions()).
-        """
         if getattr(self.window(), "_employee", {}).get("role") != "Manager":
             QMessageBox.warning(self, "Access Denied", "Only managers can add new products.")
             return
@@ -1312,17 +1291,6 @@ class ProductsPage(ProductsPageUI, _ProductsBase):
         self._apply_role_permissions(True)
 
     def _delete_product(self):
-        """
-        TODO:
-        1. TODO: Validate permission – only Manager can delete products:
-               if getattr(self.window(), "_employee", {}).get("role") != "Manager":
-                   QMessageBox.warning(self, "Access Denied", "Only managers can delete products.")
-                   return
-        2. Validate – edBarcode must not be empty.
-        3. QMessageBox.question to confirm deletion.
-        4. Write SQL query with parameters to delete product by Barcode.
-        5. Refresh table.
-        """
         if getattr(self.window(), "_employee", {}).get("role") != "Manager":
             QMessageBox.warning(self, "Access Denied", "Only managers can delete products.")
             return
@@ -1362,75 +1330,58 @@ class ProductsPage(ProductsPageUI, _ProductsBase):
             connection.close()
 
     def _save_product(self):
-        """
-        TODO: MT4 — Manager Can Add Products to Categories
-        Screen: Products → Save.
-        Entities: Categories, Employees (read & validated); Products (written).
-
-        1. Validate Permission:
-           - Verify current user role is 'Manager':
-             if getattr(self.window(), "_employee", {}).get("role") != "Manager":
-                 QMessageBox.warning(self, "Access Denied", "Only managers can add or modify products.")
-                 return
-
-        2. Validate Inputs:
-           - Barcode, Name, and cmbCategory selection must not be empty.
-           - Verify CategoryName exists in Categories table.
-           - Numerical validations:
-               * CostPrice >= 0 (dspCostPrice.value())
-               * SalePrice >= 0 (dspSalePrice.value())
-               * StockQty >= 0 (spnStockQty.value())
-               * PreorderAmt >= 0 (spnPreorderAmt.value())
-               * WarrantyPeriod >= 0 (spnWarranty.value())
-
-        3. Insert / Update Product:
-           - Check if Barcode already exists in Products table:
-               * If exists: Write SQL query with parameters to UPDATE product fields and CategoryName.
-               * Else: Write SQL query with parameters to INSERT new product linked to CategoryName.
-
-        4. Commit & Refresh:
-           - Commit transaction and show success message (QMessageBox.information).
-           - Refresh tblProducts by calling self.populate_products_table().
-        """
-        if getattr(self.window(), "_employee", {}).get("role") != "Manager":
-            QMessageBox.warning(self, "Access Denied", "Only managers can add or modify products.")
-            return
-        
-        check = (self.edBarcode.text() != "" and self.edName.text() != "" and self.pteDescription.toPlainText() != ""
-                and self.dspCostPrice.value() >= 0 and self.dspSalePrice.value() >= 0 and
-                self.spnStockQty.value() >= 0 and self.spnPreorderAmt.value() >= 0 and 
-                self.spnWarranty.value() >= 0
-                )
-        
-        if check:
+            if getattr(self.window(), "_employee", {}).get("role") != "Manager":
+                QMessageBox.warning(self, "Access Denied", "Only managers can add or modify products.")
+                return
+    
+            barcode = self.edBarcode.text().strip()
+            name = self.edName.text().strip()
+            desc = self.pteDescription.toPlainText().strip()
+            category = self.cmbCategory.currentText().strip()
+    
+            if not barcode or not name or not category:
+                QMessageBox.warning(self, "Validation Error", "Barcode, Product Name, and Category are required.")
+                return
+    
+            if (self.dspCostPrice.value() < 0 or self.dspSalePrice.value() < 0 or
+                    self.spnStockQty.value() < 0 or self.spnPreorderAmt.value() < 0 or
+                    self.spnWarranty.value() < 0):
+                QMessageBox.warning(self, "Validation Error", "Numeric fields cannot be negative.")
+                return
+    
             connection = get_connection()
             cursor = connection.cursor()
-            cursor.execute("SELECT * FROM Products WHERE Barcode = ?", (self.edBarcode.text().strip(),))
-            product = cursor.fetchone()
-            if self._image_path is None:
-                image = "None.jpg"
-            else:
-                image = self._image_path
-            if product is None:
-                cursor.execute("INSERT INTO Products (Barcode, Name, Description, Image, CostPrice, SalePrice, StockQty, PreorderAmt, WarrantyPeriod, CategoryName) VALUES(?,?,?,?,?,?,?,?,?,?)", (self.edBarcode.text(), self.edName.text(), self.pteDescription.toPlainText(), image, self.dspCostPrice.value(), self.dspSalePrice.value(), self.spnStockQty.value(), self.spnPreorderAmt.value(), self.spnWarranty.value(), self.cmbCategory.currentText()))
-            else:
-                cursor.execute("UPDATE Products SET Name = ?, Description = ?, Image = ?, CostPrice = ?, SalePrice = ?, StockQty = ?, PreorderAmt = ?, WarrantyPeriod = ?, CategoryName = ? WHERE Barcode = ?", (self.edName.text(), self.pteDescription.toPlainText(), image, self.dspCostPrice.value(), self.dspSalePrice.value(), self.spnStockQty.value(), self.spnPreorderAmt.value(), self.spnWarranty.value(), self.cmbCategory.currentText(), self.edBarcode.text()))
-            connection.commit()
-            connection.close()
-            QMessageBox.information(self,"Notice", "Product Updated/Added")
-            self.populate_products_table()
+            try:
+                cursor.execute("SELECT 1 FROM Products WHERE Barcode = ?", (barcode,))
+                product = cursor.fetchone()
+                image = self._image_path if self._image_path else "None.jpg"
+    
+                if product is None:
+                    cursor.execute("""
+                        INSERT INTO Products (Barcode, Name, Description, Image, CostPrice, SalePrice, StockQty, PreorderAmt, WarrantyPeriod, CategoryName)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """, (barcode, name, desc, image, self.dspCostPrice.value(), self.dspSalePrice.value(),
+                          self.spnStockQty.value(), self.spnPreorderAmt.value(), self.spnWarranty.value(), category))
+                else:
+                    cursor.execute("""
+                        UPDATE Products
+                        SET Name = ?, Description = ?, Image = ?, CostPrice = ?, SalePrice = ?,
+                            StockQty = ?, PreorderAmt = ?, WarrantyPeriod = ?, CategoryName = ?
+                        WHERE Barcode = ?
+                    """, (name, desc, image, self.dspCostPrice.value(), self.dspSalePrice.value(),
+                          self.spnStockQty.value(), self.spnPreorderAmt.value(), self.spnWarranty.value(), category, barcode))
+    
+                connection.commit()
+                QMessageBox.information(self, "Success", "Product saved successfully.")
+                self._handle_product_search()
+            except Exception as e:
+                connection.rollback()
+                QMessageBox.critical(self, "Database Error", f"Could not save product:\n{e}")
+            finally:
+                cursor.close()
+                connection.close()
 
     def _browse_image(self):
-        """
-        TODO:
-        from PyQt6.QtWidgets import QFileDialog
-        path, _ = QFileDialog.getOpenFileName(self, "Select Image", "", "Images (*.png *.jpg *.jpeg)")
-        if path:
-            self._image_path = path
-            from PyQt6.QtGui import QPixmap
-            self.lblImagePreview.setPixmap(QPixmap(path).scaled(100, 100, Qt.AspectRatioMode.KeepAspectRatio))
-        """
-        
         current_dir = os.getcwd()
         path, _ = QFileDialog.getOpenFileName(
             self, "Select Image", current_dir, "Images (*.png *.jpg *.jpeg)"
@@ -1453,7 +1404,6 @@ class ProductsPage(ProductsPageUI, _ProductsBase):
                     "Invalid Location",
                     "You can only select images from within the project directory!",
                 )
-
 
 # ===========================================================================
 # PAGE 4 – Categories & Discounts  (categories_discounts_page.ui)
@@ -2162,35 +2112,68 @@ class SuppliersPage(SuppliersPageUI, _SuppliersBase):
         self.btnSupNew.clicked.connect(self._new_supplier)
         self.btnSupDelete.clicked.connect(self._delete_supplier)
         self.btnSupSave.clicked.connect(self._save_supplier)
-        
 
     def refresh(self):
         self.populate_low_stock_table()
         self.populate_orders_table()
         self.populate_suppliers_table()
+        self._populate_supplier_combo()
+        self._apply_role_permissions()
+
+    def _apply_role_permissions(self):
+        """Enforces role-based permissions for Restock Orders and Supplier CRUD."""
+        role = getattr(self.window(), "_employee", {}).get("role", "Manager")
+        is_manager = (role == "Manager")
+        can_restock = role in ("Manager", "Stocker")
+
+        # Restock Tab Controls (Managers and Stockers only, and only when a low-stock item is selected)
+        self.cmbSupplier.setEnabled(can_restock)
+        self.spnOrderQty.setReadOnly(not can_restock)
+        self.dspOrderTotal.setReadOnly(not can_restock)
+        self.dtePlaceDate.setEnabled(can_restock)
+        self.btnPlaceOrder.setEnabled(can_restock and self._selected_barcode is not None)
+
+        # Suppliers Tab Controls (Managers only)
+        self.edSupplierName.setReadOnly(not is_manager)
+        self.edSupplierEmail.setReadOnly(not is_manager)
+        self.edSupplierContact.setReadOnly(not is_manager)
+        self.btnSupNew.setEnabled(is_manager)
+        self.btnSupDelete.setEnabled(is_manager)
+        self.btnSupSave.setEnabled(is_manager)
 
     def populate_low_stock_table(self):
         """
-        TODO: MT2 (Step 1) — Load Low-Stock List Linked to Stocker
-        Entities: Products, Categories, AccessCategory (read).
-
-        1. Determine current employee Role and EmployeeID from self.window()._employee:
-           - If signed-in user is a Stocker (Role == 'Stocker'):
-                 Write SQL query to fetch products where StockQty <= PreorderAmt AND
-                 CategoryName IN (SELECT CategoryName FROM AccessCategory WHERE EmployeeID = ?)
-           - If signed-in user is a Manager (Role == 'Manager'):
-                 Write SQL query to fetch all products where StockQty <= PreorderAmt.
-        2. Fill tblLowStock with columns: Barcode | Name | Category | Stock | Reorder Level.
+        Fills tblLowStock with columns: Barcode | Name | Category | Stock | Reorder Level.
         """
+        role = getattr(self.window(), "_employee", {}).get("role")
+        emp_id = getattr(self.window(), "_employee", {}).get("id")
+
         connection = get_connection()
         cursor = connection.cursor()
-        if getattr(self.window(), "_employee", {}).get("role") == "Stocker":
-            emp_id = getattr(self.window(), "_employee", {}).get("id")
-            cursor.execute("SELECT * FROM Products WHERE StockQty <= PreorderAmt AND CategoryName IN (SELECT CategoryName FROM AccessCategory WHERE EmployeeID = emp_id")  # ← Replace with your query
-        elif getattr(self.window(), "_employee", {}).get("role") == "Manager":
-            cursor.execute("SELECT * FROM Products WHERE StockQty <= PreorderAmt")  # ← Replace with your query
-        rows = cursor.fetchall()
-        connection.close()
+        rows = []
+
+        try:
+            if role == "Stocker":
+                cursor.execute("""
+                    SELECT Barcode, Name, CategoryName, StockQty, PreorderAmt
+                    FROM Products
+                    WHERE StockQty <= PreorderAmt
+                      AND CategoryName IN (
+                          SELECT CategoryName FROM AccessCategory WHERE EmployeeID = ?
+                      )
+                    ORDER BY StockQty ASC
+                """, (emp_id,))
+                rows = cursor.fetchall()
+            elif role == "Manager":
+                cursor.execute("""
+                    SELECT Barcode, Name, CategoryName, StockQty, PreorderAmt
+                    FROM Products
+                    WHERE StockQty <= PreorderAmt
+                    ORDER BY StockQty ASC
+                """)
+                rows = cursor.fetchall()
+        finally:
+            connection.close()
 
         _fill_table(self.tblLowStock, rows, stretch_col=1)
 
@@ -2201,11 +2184,23 @@ class SuppliersPage(SuppliersPageUI, _SuppliersBase):
         """
         connection = get_connection()
         cursor = connection.cursor()
-
-        # TODO: Write SQL query to fetch resupply orders with product and supplier details.
-        cursor.execute("SELECT TOP 0 1, 2, 3, 4, 5, 6")  # ← Replace with your query
-        rows = cursor.fetchall()
-        connection.close()
+        try:
+            cursor.execute("""
+                SELECT 
+                    r.RestockOrderID, 
+                    p.Name, 
+                    s.Name, 
+                    r.Qty, 
+                    r.TotalAmount, 
+                    r.PlaceDate
+                FROM ResupplyOrders r
+                INNER JOIN Products p ON r.Barcode = p.Barcode
+                INNER JOIN Suppliers s ON r.SupplierID = s.SupplierID
+                ORDER BY r.RestockOrderID DESC
+            """)
+            rows = cursor.fetchall()
+        finally:
+            connection.close()
 
         _fill_table(self.tblOrders, rows, stretch_col=1)
 
@@ -2216,108 +2211,329 @@ class SuppliersPage(SuppliersPageUI, _SuppliersBase):
         """
         connection = get_connection()
         cursor = connection.cursor()
-
-        # TODO: Write SQL query to fetch all suppliers.
-        cursor.execute("SELECT TOP 0 1, 2, 3, 4")  # ← Replace with your query
-        rows = cursor.fetchall()
-        connection.close()
+        try:
+            cursor.execute("""
+                SELECT SupplierID, Name, ISNULL(Email, '-'), ISNULL(Contact, '-')
+                FROM Suppliers
+                ORDER BY SupplierID DESC
+            """)
+            rows = cursor.fetchall()
+        finally:
+            connection.close()
 
         _fill_table(self.tblSuppliers, rows, stretch_col=1)
 
+    def _populate_supplier_combo(self, selected_supplier_id=None):
+        connection = get_connection()
+        try:
+            cursor = connection.cursor()
+            cursor.execute("SELECT SupplierID, Name FROM Suppliers ORDER BY Name")
+            suppliers = cursor.fetchall()
+
+            self.cmbSupplier.clear()
+            for supplier_id, supplier_name in suppliers:
+                self.cmbSupplier.addItem(str(supplier_name), supplier_id)
+
+            if selected_supplier_id is not None:
+                index = self.cmbSupplier.findData(selected_supplier_id)
+                if index >= 0:
+                    self.cmbSupplier.setCurrentIndex(index)
+        finally:
+            connection.close()
+
     def _load_order_form(self):
-        """
-        TODO:
-        Read RestockOrderID from tblOrders column 0.
-        Write SQL query to fetch product details for this order.
-        Fill: lblOrderProduct, lblOrderStock, lblOrderReorder.
-        Write SQL query to populate cmbSupplier from Suppliers table.
-        Set spnOrderQty, dspOrderTotal, dtePlaceDate from existing row values.
-        """
-        pass
+        """Loads an existing historical restock order for read-only inspection."""
+        row = self.tblOrders.currentRow()
+        if row < 0:
+            return
+        order_id_item = self.tblOrders.item(row, 0)
+        if order_id_item is None:
+            return
+        try:
+            order_id = int(order_id_item.text())
+        except ValueError:
+            QMessageBox.warning(self, "Selection Error", "Invalid restock order ID.")
+            return
+
+        self._selected_order_id = order_id
+        self._selected_barcode = None  # Prevent placing duplicate order from history table
+
+        connection = get_connection()
+        try:
+            cursor = connection.cursor()
+            cursor.execute("""
+                SELECT r.Barcode, p.Name, p.StockQty, p.PreorderAmt, r.SupplierID, r.Qty, r.TotalAmount, r.PlaceDate
+                FROM ResupplyOrders r
+                INNER JOIN Products p ON r.Barcode = p.Barcode
+                WHERE r.RestockOrderID = ?
+            """, (order_id,))
+            order = cursor.fetchone()
+
+            if order is None:
+                QMessageBox.warning(self, "Order Not Found", "The selected restock order could not be found.")
+                return
+
+            (_, product_name, stock_qty, preorder_amt, supplier_id, order_qty, total_amnt, place_date) = order
+
+            self.lblOrderProduct.setText(str(product_name))
+            self.lblOrderStock.setText(str(stock_qty))
+            self.lblOrderReorder.setText(str(preorder_amt))
+            self.spnOrderQty.setValue(int(order_qty))
+            self.dspOrderTotal.setValue(float(total_amnt))
+
+            if place_date is not None:
+                self.dtePlaceDate.setDate(QDate(place_date.year, place_date.month, place_date.day))
+        finally:
+            connection.close()
+
+        self._populate_supplier_combo(supplier_id)
+        self._apply_role_permissions()
 
     def _select_low_stock_product(self):
-        """
-        TODO:
-        1. Get selected row index: row = self.tblLowStock.currentRow()
-        2. Read Barcode from col 0 and product Name from col 1.
-        3. Store Barcode in self._selected_barcode and reset self._selected_order_id = None.
-        4. Populate:
-               self.lblOrderProduct.setText(Name)
-               self.lblOrderStock.setText(Current Stock from col 3)
-               self.lblOrderReorder.setText(Reorder Level from col 4)
-        5. Write SQL query to populate cmbSupplier from Suppliers table.
-        6. Set default spnOrderQty and dtePlaceDate to today.
-        """
-        pass
+        row = self.tblLowStock.currentRow()
+        if row < 0:
+            return
+
+        barcode = self.tblLowStock.item(row, 0)
+        name = self.tblLowStock.item(row, 1)
+        stock = self.tblLowStock.item(row, 3)
+        reorderlevel = self.tblLowStock.item(row, 4)
+        if barcode is None:
+            return
+
+        self._selected_barcode = str(barcode.text())
+        self._selected_order_id = None
+        self.lblOrderProduct.setText(str(name.text()))
+        self.lblOrderStock.setText(str(stock.text()))
+        self.lblOrderReorder.setText(str(reorderlevel.text()))
+
+        self._populate_supplier_combo()
+        suggested_qty = max(1, 10 + int(reorderlevel.text()) - int(stock.text()))
+        self.spnOrderQty.setValue(suggested_qty)
+        self.dspOrderTotal.setValue(0.0)  # Reset stale total from previous selections
+        self.dtePlaceDate.setDate(QDate.currentDate())
+        self._apply_role_permissions()
 
     def _place_order(self):
-        """
-        TODO: MT2 — Place Restock Order for a Low-Stock Product
-        Screen: Suppliers & Restock → Place order.
-        Entities: Products, Categories, AccessCategory, Suppliers (read & validated); ResupplyOrders (written).
+        role = getattr(self.window(), "_employee", {}).get("role")
+        emp_id = getattr(self.window(), "_employee", {}).get("id")
 
-        1. Validate:
-           - A product must be selected (self._selected_barcode is not None).
-           - Write SQL query to verify the selected product is still low-stock (StockQty <= PreorderAmt).
-           - If signed-in user is a Stocker: verify the product's category is linked to this Stocker in AccessCategory.
-           - Verify the chosen supplier exists in Suppliers table (cmbSupplier selection).
-           - Validate input values: Qty > 0 (spnOrderQty.value()), TotalAmount >= 0 (dspOrderTotal.value()),
-             and place date is given (dtePlaceDate).
+        if role not in ("Manager", "Stocker"):
+            QMessageBox.warning(self, "Access Denied", "Only Managers and Stockers can place restock orders.")
+            return
 
-        2. Insert (in a transaction):
-           - Begin transaction: connection.autocommit = False
-           - ResupplyOrders: Write SQL query with parameters to INSERT:
-             (Barcode, SupplierID, Qty, PlaceDate, TotalAmount).
+        if not self._selected_barcode:
+            QMessageBox.warning(self, "Selection Error", "Please select a low-stock product first.")
+            return
 
-        3. Update (Stock increment):
-           - Products: Write SQL query with parameters to UPDATE Products table:
-             StockQty += ordered_qty for Barcode = self._selected_barcode.
+        supplier_id = self.cmbSupplier.currentData()
+        if supplier_id is None:
+            QMessageBox.warning(self, "Validation Error", "Please select a valid supplier.")
+            return
 
-        4. Commit & Rollback:
-           - Wrap in try/except with connection.rollback() on any error.
-           - The checks and the insert succeed together atomically, so a restock order is never recorded
-             for a product outside the Stocker's categories, a product that is no longer low-stock,
-             or a supplier that no longer exists.
-           - On success: connection.commit(), show QMessageBox.information(), and refresh both tables
-             (self.populate_low_stock_table(), self.populate_orders_table()).
-        """
-        pass
+        ordered_qty = self.spnOrderQty.value()
+        total_amount = self.dspOrderTotal.value()
+        place_date = self.dtePlaceDate.date().toPyDate()
+
+        if ordered_qty <= 0 or total_amount <= 0 or place_date is None:
+            QMessageBox.warning(self, "Validation Error", "Quantity and Total Amount must both be greater than zero.")
+            return
+
+        connection = get_connection()
+        connection.autocommit = False
+        try:
+            cursor = connection.cursor()
+            cursor.execute("""
+                SELECT StockQty, PreorderAmt, CategoryName
+                FROM Products
+                WHERE Barcode = ?
+            """, (self._selected_barcode,))
+            prod = cursor.fetchone()
+
+            if prod is None:
+                QMessageBox.warning(self, "Validation Error", "Selected product no longer exists.")
+                return
+
+            stock_qty, preorder_amt, category_name = prod
+
+            if stock_qty > preorder_amt:
+                QMessageBox.warning(self, "Validation Error", "Selected product is no longer low-stock.")
+                return
+
+            if role == "Stocker":
+                cursor.execute("""
+                    SELECT 1 FROM AccessCategory
+                    WHERE EmployeeID = ? AND CategoryName = ?
+                """, (emp_id, category_name))
+                if cursor.fetchone() is None:
+                    QMessageBox.warning(self, "Access Denied", "You do not have category access to restock this product.")
+                    return
+
+            cursor.execute("SELECT 1 FROM Suppliers WHERE SupplierID = ?", (supplier_id,))
+            if cursor.fetchone() is None:
+                QMessageBox.warning(self, "Validation Error", "Selected supplier does not exist.")
+                return
+
+            cursor.execute("""
+                INSERT INTO ResupplyOrders (Barcode, SupplierID, Qty, PlaceDate, TotalAmount)
+                VALUES (?, ?, ?, ?, ?)
+            """, (self._selected_barcode, supplier_id, ordered_qty, place_date, total_amount))
+
+            cursor.execute("""
+                UPDATE Products
+                SET StockQty = StockQty + ?
+                WHERE Barcode = ?
+            """, (ordered_qty, self._selected_barcode))
+
+            connection.commit()
+            QMessageBox.information(self, "Success", "Restock order placed successfully.")
+
+            # Reset selection state to prevent accidental duplicate submission
+            self._selected_barcode = None
+            self.lblOrderProduct.setText("-")
+            self.lblOrderStock.setText("-")
+            self.lblOrderReorder.setText("-")
+            self.spnOrderQty.setValue(0)
+            self.dspOrderTotal.setValue(0.0)
+            self.refresh()
+
+        except Exception as e:
+            connection.rollback()
+            QMessageBox.critical(self, "Error", f"Could not place restock order.\n{e}")
+        finally:
+            connection.close()
+
+    # --- SUPPLIERS TAB LOGIC ---
 
     def _load_supplier_form(self):
-        """
-        TODO:
-        Read SupplierID from tblSuppliers column 0. Store in lblSupplierId.
-        Fill: edSupplierName, edSupplierEmail, edSupplierContact.
-        """
-        pass
+        row = self.tblSuppliers.currentRow()
+        if row < 0:
+            return
+        supplier_id_item = self.tblSuppliers.item(row, 0)
+        if supplier_id_item is None:
+            return
+
+        supplier_id = int(supplier_id_item.text())
+        self.lblSupplierId.setText(str(supplier_id))
+
+        connection = get_connection()
+        try:
+            cursor = connection.cursor()
+            cursor.execute("SELECT Name, Email, Contact FROM Suppliers WHERE SupplierID = ?", (supplier_id,))
+            supplier = cursor.fetchone()
+
+            if supplier:
+                self.edSupplierName.setText(supplier.Name)
+                self.edSupplierEmail.setText(supplier.Email if supplier.Email else "")
+                self.edSupplierContact.setText(supplier.Contact if supplier.Contact else "")
+        finally:
+            connection.close()
+
+        self._apply_role_permissions()
 
     def _new_supplier(self):
-        """TODO: Clear supplier form fields. lblSupplierId.setText('(auto)')."""
-        pass
+        if getattr(self.window(), "_employee", {}).get("role") != "Manager":
+            QMessageBox.warning(self, "Access Denied", "Only managers can add suppliers.")
+            return
+
+        self.lblSupplierId.setText("(auto)")
+        self.edSupplierName.clear()
+        self.edSupplierEmail.clear()
+        self.edSupplierContact.clear()
+        self.tblSuppliers.clearSelection()
+        self._apply_role_permissions()
 
     def _delete_supplier(self):
-        """
-        TODO:
-        Write SQL query to delete supplier by SupplierID.
-        Refresh suppliers table.
-        """
-        pass
+        if getattr(self.window(), "_employee", {}).get("role") != "Manager":
+            QMessageBox.warning(self, "Access Denied", "Only managers can delete suppliers.")
+            return
+
+        supplier_id = self.lblSupplierId.text().strip()
+        if not supplier_id or supplier_id == "(auto)":
+            QMessageBox.warning(self, "Delete Error", "No supplier selected to delete.")
+            return
+
+        reply = QMessageBox.question(
+            self,
+            'Confirm Delete',
+            f"Are you sure you want to delete Supplier ID {supplier_id}?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+        )
+
+        if reply == QMessageBox.StandardButton.Yes:
+            connection = get_connection()
+            cursor = connection.cursor()
+            try:
+                cursor.execute("DELETE FROM Suppliers WHERE SupplierID = ?", (int(supplier_id),))
+                connection.commit()
+                self._new_supplier()
+                self.populate_suppliers_table()
+                self._populate_supplier_combo()
+                QMessageBox.information(self, "Success", "Supplier deleted successfully.")
+            except Exception as e:
+                connection.rollback()
+                QMessageBox.critical(self, "Error", f"Could not delete supplier.\n{e}")
+            finally:
+                connection.close()
 
     def _save_supplier(self):
-        """
-        TODO: Validate before saving:
-        - Name must not be empty.
-        - TODO: Validate Email format (must contain @ and .) – was a CHECK constraint.
-        - Supplier email must be unique (query DB to check).
+        if getattr(self.window(), "_employee", {}).get("role") != "Manager":
+            QMessageBox.warning(self, "Access Denied", "Only managers can create or modify suppliers.")
+            return
 
-        If lblSupplierId shows '(auto)' →
-            Write SQL query to INSERT new supplier.
-        Else →
-            Write SQL query to UPDATE existing supplier.
-        Refresh table.
-        """
-        pass
+        sup_id_str = self.lblSupplierId.text().strip()
+        is_new = (not sup_id_str or sup_id_str == "(auto)")
 
+        name = self.edSupplierName.text().strip()
+        email = self.edSupplierEmail.text().strip() or None
+        contact = self.edSupplierContact.text().strip() or None
+
+        if not name:
+            QMessageBox.warning(self, "Validation Error", "Name is required.")
+            return
+
+        if email and not re.match(r"[^@]+@[^@]+\.[^@]+", email):
+            QMessageBox.warning(self, "Validation Error", "Invalid email format.")
+            return
+
+        connection = get_connection()
+        cursor = connection.cursor()
+        try:
+            # Check email uniqueness while excluding the current supplier on updates
+            if email:
+                if is_new:
+                    cursor.execute("SELECT SupplierID FROM Suppliers WHERE Email = ?", (email,))
+                else:
+                    cursor.execute("SELECT SupplierID FROM Suppliers WHERE Email = ? AND SupplierID != ?", (email, int(sup_id_str)))
+
+                if cursor.fetchone():
+                    QMessageBox.warning(self, "Validation Error", "This email already exists and is linked to another Supplier.")
+                    return
+
+            if is_new:
+                cursor.execute("""
+                    INSERT INTO Suppliers (Name, Email, Contact)
+                    OUTPUT inserted.SupplierID
+                    VALUES (?, ?, ?)
+                """, (name, email, contact))
+                new_id = cursor.fetchone()[0]
+                self.lblSupplierId.setText(str(new_id))
+            else:
+                cursor.execute("""
+                    UPDATE Suppliers
+                    SET Name = ?, Email = ?, Contact = ?
+                    WHERE SupplierID = ?
+                """, (name, email, contact, int(sup_id_str)))
+
+            connection.commit()
+            QMessageBox.information(self, "Success", "Supplier saved successfully.")
+            self.populate_suppliers_table()
+            self._populate_supplier_combo()
+        except Exception as e:
+            connection.rollback()
+            QMessageBox.critical(self, "Error", f"Could not save supplier.\n{e}")
+        finally:
+            connection.close()
 
 # ===========================================================================
 # PAGE 7 – Employees  (employees_page.ui)
@@ -2719,10 +2935,9 @@ class MainWindow(MainWindowUI, _MainBase):
         self._pages: list[QWidget] = []
         self._populate_page_stack()
         self._update_user_label()
-        # TODO: Call self._apply_role_access() here after implementing it.
-        #       self._apply_role_access()
         self.navList.currentRowChanged.connect(self._on_page_changed)
         self.btnLogout.clicked.connect(self._handle_logout)
+        self._apply_role_access()
         self.navList.setCurrentRow(0)
 
     def _populate_page_stack(self):
@@ -2741,59 +2956,39 @@ class MainWindow(MainWindowUI, _MainBase):
         self.lblCurrentUser.setText(label)
 
     def _apply_role_access(self):
-        """
-        Hides nav items and disables pages the current employee's role
-        cannot access.  Call this once after login (see __init__ TODO above).
+        """Hides disallowed sidebar items and routes the user to their first permitted page."""
+        role = self._employee.get("role", "")
+        allowed = self._ROLE_ACCESS.get(role, set())
 
-        TODO: Implement this method.
-        
-        STEPS:
-        1.  Read the employee's role:
-                role = self._employee.get("role", "")
-        2.  Look up allowed page indices:
-                allowed = self._ROLE_ACCESS.get(role, set())
-                # If the role is unrecognised, deny everything and show an error.
-                if not allowed:
-                    QMessageBox.critical(self, "Access Denied",
-                        f"Unrecognised role '{role}'. Contact your manager.")
-                    QApplication.quit()
-                    return
-        3.  For each nav item / page index i in range(self.navList.count()):
-                item = self.navList.item(i)
-                if i in allowed:
-                    item.setHidden(False)
-                    item.setFlags(item.flags() | Qt.ItemFlag.ItemIsEnabled)
-                else:
-                    item.setHidden(True)           # hides row from sidebar
-                    item.setFlags(Qt.ItemFlag.NoItemFlags)  # makes it unselectable
-        4.  Navigate to the first allowed page:
-                first_allowed = min(allowed)
-                self.navList.setCurrentRow(first_allowed)
+        if not allowed:
+            QMessageBox.critical(
+                self, "Access Denied",
+                f"Unrecognised role '{role}'. Contact your manager."
+            )
+            QApplication.quit()
+            return
 
-        NOTE:
-        - Hiding nav items prevents navigation but does NOT stop a determined
-          user from calling page methods directly via the Python console.
-          For a production system, also check the role inside each sensitive
-          action method (e.g. _save_employee, _issue_refund) before executing.
-        - The Employees page (index 7) should always be Manager-only because
-          it exposes password hashes and salary data.
-        - The Refunds page (index 2) should be Manager-only to prevent
-          fraudulent refunds by cashiers.
-        """
-        pass
+        for i in range(self.navList.count()):
+            item = self.navList.item(i)
+            if i in allowed:
+                item.setHidden(False)
+                item.setFlags(item.flags() | Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
+            else:
+                item.setHidden(True)
+                item.setFlags(Qt.ItemFlag.NoItemFlags)
+
+        first_allowed = min(allowed)
+        self.navList.setCurrentRow(first_allowed)
+        self._on_page_changed(first_allowed)
 
     def _on_page_changed(self, index: int):
-        # TODO: Add a role check here so a user cannot navigate to a hidden
-        #       page by clicking a nav item that is somehow still reachable.
-        #
-        #   role    = self._employee.get("role", "")
-        #   allowed = self._ROLE_ACCESS.get(role, set())
-        #   if index not in allowed:
-        #       QMessageBox.warning(self, "Access Denied",
-        #           "You do not have permission to access this page.")
-        #       # Return to the first allowed page instead.
-        #       self.navList.setCurrentRow(min(allowed))
-        #       return
+        role = self._employee.get("role", "")
+        allowed = self._ROLE_ACCESS.get(role, set())
+        if index not in allowed:
+            if allowed:
+                self.navList.setCurrentRow(min(allowed))
+            return
+
         self.pageStack.setCurrentIndex(index)
         page = self._pages[index]
         if hasattr(page, "refresh"):
@@ -2805,8 +3000,7 @@ class MainWindow(MainWindowUI, _MainBase):
         if dlg.exec() == QDialog.DialogCode.Accepted:
             self._employee = dlg.current_employee or {}
             self._update_user_label()
-            # TODO: Re-apply role access after the new employee logs in:
-            #       self._apply_role_access()
+            self._apply_role_access()
             self.show()
         else:
             QApplication.quit()
