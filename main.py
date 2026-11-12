@@ -6,19 +6,6 @@ Driver    : pyodbc  (pip install pyodbc)
 Security  : bcrypt  (pip install bcrypt)
 Auth      : Windows Authentication
 Server    : .\\SQLEXPRESS
-
-HOW TO USE THIS FILE
---------------------
-1.  Every method whose name starts with populate_ is already structured
-    for you – it opens a connection, runs a query, and fills a table/widget.
-    Complete the SQL queries inside (marked with # TODO: Write query).
-
-2.  Every action you must implement has a # TODO: comment with clear
-    step-by-step instructions.
-
-3.  Validation that was previously enforced by SQL CHECK constraints is
-    now your responsibility in Python. Each form has matching # TODO: Validate
-    comments.
 """
 
 import sys, os, pyodbc, bcrypt, random, string, re
@@ -70,22 +57,13 @@ def get_connection() -> pyodbc.Connection:
     # and read your fresh, fixed .env file values.
     load_dotenv(dotenv_path=dotenv_path, override=True)
     
-    server = os.environ.get("SERVER") or r"localhost\SQLSERVER"
-    database = os.environ.get("DATABASE") or "RetailStoreDB"
     connection_string = (
-        # "Driver={ODBC Driver 18 for SQL Server};"
-        # "Server=localhost;"
-        # "Database=RetailStoreDB;"
-        # "Trusted_Connection=yes;"
-        # "Encrypt=yes;"                  
-        # "TrustServerCertificate=yes;"
-
-        #Connection I use (Ali Hani)
         "Driver={ODBC Driver 18 for SQL Server};"
-        f"Server={server};"
-        f"Database={database};"
+        f"Server={os.getenv("server")};"
+        f"Database={os.getenv("database")};"
         "Trusted_Connection=yes;"
-        "TrustServerCertificate=yes;"   
+        "Encrypt=yes;"                  
+        "TrustServerCertificate=yes;"
     )
 
     return pyodbc.connect(connection_string)
