@@ -160,7 +160,6 @@ def append_row_data(table_widget, data_list):
 
 # ===========================================================================
 # LOGIN DIALOG  (login.ui)
-# Widgets: edEmail, edPassword, chkShowPassword, lblError, btnLogin, btnCancel
 # ===========================================================================
 
 class LoginDialog(LoginDialogUI, _LoginBase):
@@ -211,14 +210,6 @@ class LoginDialog(LoginDialogUI, _LoginBase):
 
 # ===========================================================================
 # PAGE 0 – New Sale  (sale_page.ui)
-# Widgets: edBarcode, spnQty, btnAddItem, lblProductInfo,
-#          tblSaleItems, btnRemoveItem, btnClearSale,
-#          edCustomerSearch, btnFindCustomer, lblCustomerName, lblLoyalty,
-#          btnRegisterCustomer, spnPointsToRedeem, btnApplyPoints, lblPointsValue,
-#          edVoucher, btnApplyVoucher, lblDiscountInfo,
-#          lblSaleId, dteSaleDate, cmbPaymentType,
-#          lblSubtotal, lblDiscountAmt, lblPointsAmt, lblTax, lblTotal,
-#          btnCancelSale, btnCompleteSale
 # ===========================================================================
 
 class SalePage(SalePageUI, _SaleBase):
@@ -593,11 +584,6 @@ class SalePage(SalePageUI, _SaleBase):
 
 # ===========================================================================
 # PAGE 1 – Sales History  (sales_history_page.ui)
-# Widgets: dteFrom, dteTo, cmbSaleTypeFilter, cmbPaymentFilter, edSearch,
-#          btnSearch, tblSales,
-#          tblSaleInfoItems, grpSaleInfo,
-#          lblDetStatus, lblDetAddress, lblDetPayment, lblDetTotal,
-#          btnPrintReceipt, btnMarkDelivered, btnMarkPaid, btnRefundSale
 # ===========================================================================
 
 class SalesHistoryPage(SalesHistPageUI, _SalesHistBase):
@@ -845,10 +831,6 @@ class SalesHistoryPage(SalesHistPageUI, _SalesHistBase):
 
 # ===========================================================================
 # PAGE 2 – Refunds  (refunds_page.ui)
-# Widgets: edSaleId, btnLookupSale, lblSaleSummary,
-#          tblReturnItems,
-#          lblRefundId, dteRefundDate, lblRefundTotal, btnIssueRefund,
-#          tblRefunds
 # ===========================================================================
 
 class RefundsPage(RefundsPageUI, _RefundsBase):
@@ -1083,11 +1065,6 @@ class RefundsPage(RefundsPageUI, _RefundsBase):
 
 # ===========================================================================
 # PAGE 3 – Products  (products_page.ui)
-# Widgets: edSearch, cmbCategoryFilter, chkLowStock, tblProducts,
-#          edBarcode, edName, cmbCategory, pteDescription,
-#          lblImagePreview, btnBrowseImage,
-#          dspCostPrice, dspSalePrice, spnStockQty, spnPreorderAmt, spnWarranty,
-#          lblMargin, btnNew, btnDelete, btnSave
 # ===========================================================================
 
 class ProductsPage(ProductsPageUI, _ProductsBase):
@@ -1381,11 +1358,6 @@ class ProductsPage(ProductsPageUI, _ProductsBase):
 
 # ===========================================================================
 # PAGE 4 – Categories & Discounts  (categories_discounts_page.ui)
-# Widgets (Categories tab): tblCategories, edCategoryName, spnReturnPeriod,
-#          dspTaxRate, spnBuyLimit, btnCatNew, btnCatDelete, btnCatSave
-# Widgets (Discounts tab):  tblDiscounts, edDiscountName, edVoucherCode,
-#          dteStart, dteEnd, dspDiscountPct, dspMinOrder, dspMaxOrder,
-#          lstCategories, btnDiscNew, btnDiscDelete, btnDiscSave
 # ===========================================================================
 
 class CatalogRulesPage(CatalogRulesPageUI, _CatalogBase):
@@ -1737,12 +1709,6 @@ class CatalogRulesPage(CatalogRulesPageUI, _CatalogBase):
 
 # ===========================================================================
 # PAGE 5 – Customers  (customers_page.ui)
-# Widgets: edSearch, cmbCustomerFilter, btnSearch, tblCustomers,
-#          lblCustomerId, edFirstName, edLastName, edContact, lblRegDate,
-#          grpOnline (checkable): edEmail, edPassword,
-#          grpLoyalty (checkable): lblCardCode, lblIssueDate, dteExpiry,
-#                                  lblPoints, lblCardStatus, dspCashbackRate,
-#          btnNew, btnDelete, btnSave
 # ===========================================================================
 
 class CustomersPage(CustomersPageUI, _CustomersBase):
@@ -2085,12 +2051,6 @@ class CustomersPage(CustomersPageUI, _CustomersBase):
 
 # ===========================================================================
 # PAGE 6 – Suppliers & Restock  (suppliers_restock_page.ui)
-# Widgets (Restock tab): tblLowStock, tblOrders, grpOrder,
-#          lblOrderProduct, lblOrderStock, lblOrderReorder,
-#          cmbSupplier, spnOrderQty, dspOrderTotal, dtePlaceDate, btnPlaceOrder
-# Widgets (Suppliers tab): tblSuppliers, grpSupplier,
-#          lblSupplierId, edSupplierName, edSupplierEmail, edSupplierContact,
-#          btnSupNew, btnSupDelete, btnSupSave
 # ===========================================================================
 
 
@@ -2568,12 +2528,6 @@ class SuppliersPage(SuppliersPageUI, _SuppliersBase):
 
 # ===========================================================================
 # PAGE 7 – Employees  (employees_page.ui)
-# Widgets: edSearch, cmbRoleFilter, tblEmployees,
-#          lblEmployeeId, edName, edCnic, edEmail, edPhone,
-#          dteJoinDate, cmbRole, dspSalary,
-#          edPassword, lstCategoryAccess,
-#          lblProfilePicture, btnBrowsePicture,
-#          btnNew, btnDelete, btnSave
 # ===========================================================================
 
 class EmployeesPage(EmployeesPageUI, _EmployeesBase):
@@ -2913,27 +2867,9 @@ class EmployeesPage(EmployeesPageUI, _EmployeesBase):
 
 # ===========================================================================
 # MAIN WINDOW  (main_window.ui)
-# Widgets: lblAppTitle, navList, lblCurrentUser, btnLogout, pageStack
 # ===========================================================================
 
 class MainWindow(MainWindowUI, _MainBase):
-    """
-    Application shell. Embeds all 8 page widgets into pageStack and enforces
-    role-based access so each employee type can only reach their allowed pages.
-
-    Access matrix
-    ─────────────
-    Index │ Page                  │ Cashier │ Stocker │ Manager
-    ──────┼───────────────────────┼─────────┼─────────┼────────
-      0   │ New Sale              │   ✓     │         │   ✓
-      1   │ Sales History         │   ✓     │         │   ✓
-      2   │ Refunds               │         │         │   ✓
-      3   │ Products              │ ✓ (View)│ ✓ (View)│ ✓ (Edit)
-      4   │ Categories & Discounts│         │         │   ✓
-      5   │ Customers             │   ✓     │         │   ✓
-      6   │ Suppliers & Restock   │         │   ✓     │   ✓
-      7   │ Employees             │         │         │   ✓
-    """
 
     _PAGE_CLASSES = [
         SalePage,           # 0 – New Sale
@@ -2953,6 +2889,8 @@ class MainWindow(MainWindowUI, _MainBase):
     # Manager: Full access to all 8 pages.
     # Cashier: New Sale, Sales History, Products (View-only), Customers.
     # Stocker: Products (View-only), Suppliers & Restock.
+    
+    # ROLE_ACCESS: page numbers for each type of employee
     _ROLE_ACCESS: dict[str, set[int]] = {
         "Cashier": {0, 1, 3, 5},
         "Stocker": {3, 6},
