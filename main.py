@@ -1761,13 +1761,13 @@ class CustomersPage(CustomersPageUI, _CustomersBase):
         self.btnSave.clicked.connect(self._save_customer)
 
     def refresh(self):
-        self.populate_customers_table()
+        self._handle_search()
         self._apply_role_permissions()
 
     def _apply_role_permissions(self):
         """Enforces field and button permissions based on employee role."""
-        role = getattr(self.window(), "_employee", {}).get("role", "Manager")
-        is_auto = (self.lblCustomerId.text() == "(auto)")
+        role = getattr(self.window(), "_employee", {}).get("role", "")
+        is_auto = (self.lblCustomerId.text().strip() == "(auto)")
 
         if role == "Manager":
             self.btnNew.setEnabled(True)
@@ -1776,10 +1776,10 @@ class CustomersPage(CustomersPageUI, _CustomersBase):
             self._set_fields_enabled(True)
         elif role == "Cashier":
             self.btnNew.setEnabled(True)
-            self.btnSave.setEnabled(is_auto)       # Can ONLY save when creating a NEW customer
-            self.btnDelete.setEnabled(False)      # Cashiers cannot delete customers
-            self._set_fields_enabled(is_auto)     # Fields editable ONLY for new customer creation
-        else:  # Stocker
+            self.btnSave.setEnabled(is_auto)
+            self.btnDelete.setEnabled(False)
+            self._set_fields_enabled(is_auto)
+        else:  # Stocker or unrecognised role
             self.btnNew.setEnabled(False)
             self.btnSave.setEnabled(False)
             self.btnDelete.setEnabled(False)
@@ -1803,6 +1803,10 @@ class CustomersPage(CustomersPageUI, _CustomersBase):
         self.populate_customers_table(search=search_text, customer_filter=filter_type)
 
     def populate_customers_table(self, search="", customer_filter="All customers"):
+        """
+        Fills tblCustomers from Customers LEFT JOIN LoyaltyCards.
+        Columns: ID | Name | Contact | Email | Registered | Card | Points
+        """
         connection = get_connection()
         cursor = connection.cursor()
 
@@ -1823,8 +1827,8 @@ class CustomersPage(CustomersPageUI, _CustomersBase):
 
         if search:
             query += " AND (c.FirstName LIKE ? OR c.LastName LIKE ? OR (c.FirstName + ' ' + c.LastName) LIKE ? OR c.CustomerEmail LIKE ? OR c.Contact LIKE ?)"
-            wildcard = f"%{search}%"
-            params.extend([wildcard, wildcard, wildcard, wildcard, wildcard])
+            search_term = f"%{search}%"
+            params.extend([search_term, search_term, search_term, search_term, search_term])
 
         filter_text = customer_filter.lower()
         if "online" in filter_text:
@@ -1847,13 +1851,20 @@ class CustomersPage(CustomersPageUI, _CustomersBase):
         if row < 0:
             return
 
-        customer_id = int(self.tblCustomers.item(row, 0).text())
+        id_item = self.tblCustomers.item(row, 0)
+        if id_item is None:
+            return
+
+        customer_id = int(id_item.text())
         self.lblCustomerId.setText(str(customer_id))
 
         connection = get_connection()
         cursor = connection.cursor()
 
-        cursor.execute("SELECT FirstName, LastName, Contact, RegDate, CustomerEmail FROM Customers WHERE CustomerID = ?", (customer_id,))
+        cursor.execute(
+            "SELECT FirstName, LastName, Contact, RegDate, CustomerEmail FROM Customers WHERE CustomerID = ?",
+            (customer_id,)
+        )
         cust = cursor.fetchone()
         
         if cust:
@@ -1871,7 +1882,10 @@ class CustomersPage(CustomersPageUI, _CustomersBase):
                 
             self.edPassword.clear()
 
-        cursor.execute("SELECT CardCode, IssueDate, ExpiryDate, Points, CashbackRate FROM LoyaltyCards WHERE CustomerID = ?", (customer_id,))
+        cursor.execute(
+            "SELECT CardCode, IssueDate, ExpiryDate, Points, CashbackRate FROM LoyaltyCards WHERE CustomerID = ?",
+            (customer_id,)
+        )
         card = cursor.fetchone()
 
         if card:
@@ -1914,17 +1928,21 @@ class CustomersPage(CustomersPageUI, _CustomersBase):
         self._apply_role_permissions()
 
     def _delete_customer(self):
-        role = getattr(self.window(), "_employee", {}).get("role", "Manager")
+        role = getattr(self.window(), "_employee", {}).get("role", "")
         if role != "Manager":
             QMessageBox.warning(self, "Access Denied", "Only managers can delete customer profiles.")
             return
 
-        cust_id = self.lblCustomerId.text()
-        if cust_id == "(auto)":
+        cust_id = self.lblCustomerId.text().strip()
+        if not cust_id or cust_id == "(auto)":
             return
 
-        reply = QMessageBox.question(self, 'Confirm Delete', f"Are you sure you want to delete Customer ID {cust_id}?",
-                                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+        reply = QMessageBox.question(
+            self,
+            'Confirm Delete',
+            f"Are you sure you want to delete Customer ID {cust_id}?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+        )
         
         if reply == QMessageBox.StandardButton.Yes:
             connection = get_connection()
@@ -1934,18 +1952,20 @@ class CustomersPage(CustomersPageUI, _CustomersBase):
                 connection.commit()
                 self._new_customer()
                 self.refresh()
+                QMessageBox.information(self, "Success", "Customer deleted successfully.")
             except Exception as e:
+                connection.rollback()
                 QMessageBox.critical(self, "Error", f"Could not delete customer.\n{e}")
             finally:
                 connection.close()
 
     def _save_customer(self):
-        role = getattr(self.window(), "_employee", {}).get("role", "Manager")
-        cust_id_str = self.lblCustomerId.text()
+        role = getattr(self.window(), "_employee", {}).get("role", "")
+        cust_id_str = self.lblCustomerId.text().strip()
 
         # Backend Role Guard
-        if role == "Stocker":
-            QMessageBox.warning(self, "Access Denied", "Stockers cannot create or update customer records.")
+        if role not in ("Manager", "Cashier"):
+            QMessageBox.warning(self, "Access Denied", "You do not have permission to create or update customer records.")
             return
         if role == "Cashier" and cust_id_str != "(auto)":
             QMessageBox.warning(self, "Access Denied", "Cashiers can create new customers but cannot modify existing ones.")
@@ -2038,6 +2058,13 @@ class CustomersPage(CustomersPageUI, _CustomersBase):
                         SET ExpiryDate = ?, CashbackRate = ?
                         WHERE CardCode = ?
                     """, (expiry, cashback, existing_code))
+            else:
+                cursor.execute("DELETE FROM LoyaltyCards WHERE CustomerID = ?", (cust_id,))
+                self.lblCardCode.setText("(auto)")
+                self.lblIssueDate.setText(QDate.currentDate().toString("yyyy-MM-dd"))
+                self.dteExpiry.setDate(QDate.currentDate().addYears(1))
+                self.lblPoints.setText("0")
+                self.dspCashbackRate.setValue(1.0)
 
             connection.commit()
             QMessageBox.information(self, "Success", "Customer saved successfully.")
@@ -2074,12 +2101,15 @@ class SuppliersPage(SuppliersPageUI, _SuppliersBase):
         self.setupUi(self)
         self._selected_barcode = None
         self._selected_order_id = None
+        self._selected_cost_price = 0.0
+        self.dspOrderTotal.setReadOnly(True)
         self._connect_signals()
 
     def _connect_signals(self):
         # Restock tab
         self.tblLowStock.itemSelectionChanged.connect(self._select_low_stock_product)
         self.tblOrders.itemSelectionChanged.connect(self._load_order_form)
+        self.spnOrderQty.valueChanged.connect(self._update_order_total)
         self.btnPlaceOrder.clicked.connect(self._place_order)
         # Suppliers tab
         self.tblSuppliers.itemSelectionChanged.connect(self._load_supplier_form)
@@ -2096,14 +2126,14 @@ class SuppliersPage(SuppliersPageUI, _SuppliersBase):
 
     def _apply_role_permissions(self):
         """Enforces role-based permissions for Restock Orders and Supplier CRUD."""
-        role = getattr(self.window(), "_employee", {}).get("role", "Manager")
+        role = getattr(self.window(), "_employee", {}).get("role", "")
         is_manager = (role == "Manager")
         can_restock = role in ("Manager", "Stocker")
 
-        # Restock Tab Controls (Managers and Stockers only, and only when a low-stock item is selected)
+        # Restock Tab Controls
         self.cmbSupplier.setEnabled(can_restock)
-        self.spnOrderQty.setReadOnly(not can_restock)
-        self.dspOrderTotal.setReadOnly(not can_restock)
+        self.spnOrderQty.setReadOnly(not (can_restock and self._selected_barcode is not None))
+        self.dspOrderTotal.setReadOnly(True)  # Always auto-calculated; never manually editable
         self.dtePlaceDate.setEnabled(can_restock)
         self.btnPlaceOrder.setEnabled(can_restock and self._selected_barcode is not None)
 
@@ -2115,11 +2145,18 @@ class SuppliersPage(SuppliersPageUI, _SuppliersBase):
         self.btnSupDelete.setEnabled(is_manager)
         self.btnSupSave.setEnabled(is_manager)
 
+    def _update_order_total(self):
+        """Automatically calculates dspOrderTotal from product CostPrice * spnOrderQty."""
+        if self._selected_barcode is None:
+            return
+        total = round(self._selected_cost_price * self.spnOrderQty.value(), 2)
+        self.dspOrderTotal.setValue(total)
+
     def populate_low_stock_table(self):
         """
         Fills tblLowStock with columns: Barcode | Name | Category | Stock | Reorder Level.
         """
-        role = getattr(self.window(), "_employee", {}).get("role")
+        role = getattr(self.window(), "_employee", {}).get("role", "")
         emp_id = getattr(self.window(), "_employee", {}).get("id")
 
         connection = get_connection()
@@ -2131,7 +2168,7 @@ class SuppliersPage(SuppliersPageUI, _SuppliersBase):
                 cursor.execute("""
                     SELECT Barcode, Name, CategoryName, StockQty, PreorderAmt
                     FROM Products
-                    WHERE StockQty <= PreorderAmt
+                    WHERE StockQty <= ISNULL(PreorderAmt, 0)
                       AND CategoryName IN (
                           SELECT CategoryName FROM AccessCategory WHERE EmployeeID = ?
                       )
@@ -2142,7 +2179,7 @@ class SuppliersPage(SuppliersPageUI, _SuppliersBase):
                 cursor.execute("""
                     SELECT Barcode, Name, CategoryName, StockQty, PreorderAmt
                     FROM Products
-                    WHERE StockQty <= PreorderAmt
+                    WHERE StockQty <= ISNULL(PreorderAmt, 0)
                     ORDER BY StockQty ASC
                 """)
                 rows = cursor.fetchall()
@@ -2230,7 +2267,8 @@ class SuppliersPage(SuppliersPageUI, _SuppliersBase):
             return
 
         self._selected_order_id = order_id
-        self._selected_barcode = None  # Prevent placing duplicate order from history table
+        self._selected_barcode = None
+        self._selected_cost_price = 0.0
 
         connection = get_connection()
         try:
@@ -2268,28 +2306,40 @@ class SuppliersPage(SuppliersPageUI, _SuppliersBase):
         if row < 0:
             return
 
-        barcode = self.tblLowStock.item(row, 0)
-        name = self.tblLowStock.item(row, 1)
-        stock = self.tblLowStock.item(row, 3)
-        reorderlevel = self.tblLowStock.item(row, 4)
-        if barcode is None:
+        barcode_item = self.tblLowStock.item(row, 0)
+        name_item = self.tblLowStock.item(row, 1)
+        stock_item = self.tblLowStock.item(row, 3)
+        reorder_item = self.tblLowStock.item(row, 4)
+        if barcode_item is None:
             return
 
-        self._selected_barcode = str(barcode.text())
+        barcode = str(barcode_item.text()).strip()
+
+        # Fetch unit CostPrice from Products so order totals calculate automatically
+        connection = get_connection()
+        try:
+            cursor = connection.cursor()
+            cursor.execute("SELECT CostPrice FROM Products WHERE Barcode = ?", (barcode,))
+            price_row = cursor.fetchone()
+            self._selected_cost_price = float(price_row[0]) if (price_row and price_row[0] is not None) else 0.0
+        finally:
+            connection.close()
+
+        self._selected_barcode = barcode
         self._selected_order_id = None
-        self.lblOrderProduct.setText(str(name.text()))
-        self.lblOrderStock.setText(str(stock.text()))
-        self.lblOrderReorder.setText(str(reorderlevel.text()))
+        self.lblOrderProduct.setText(str(name_item.text()))
+        self.lblOrderStock.setText(str(stock_item.text()))
+        self.lblOrderReorder.setText(str(reorder_item.text()))
 
         self._populate_supplier_combo()
-        suggested_qty = max(1, 10 + int(reorderlevel.text()) - int(stock.text()))
+        suggested_qty = max(1, 10 + int(reorder_item.text()) - int(stock_item.text()))
         self.spnOrderQty.setValue(suggested_qty)
-        self.dspOrderTotal.setValue(0.0)  # Reset stale total from previous selections
+        self._update_order_total()
         self.dtePlaceDate.setDate(QDate.currentDate())
         self._apply_role_permissions()
 
     def _place_order(self):
-        role = getattr(self.window(), "_employee", {}).get("role")
+        role = getattr(self.window(), "_employee", {}).get("role", "")
         emp_id = getattr(self.window(), "_employee", {}).get("id")
 
         if role not in ("Manager", "Stocker"):
@@ -2306,11 +2356,10 @@ class SuppliersPage(SuppliersPageUI, _SuppliersBase):
             return
 
         ordered_qty = self.spnOrderQty.value()
-        total_amount = self.dspOrderTotal.value()
         place_date = self.dtePlaceDate.date().toPyDate()
 
-        if ordered_qty <= 0 or total_amount <= 0 or place_date is None:
-            QMessageBox.warning(self, "Validation Error", "Quantity and Total Amount must both be greater than zero.")
+        if ordered_qty <= 0 or place_date is None:
+            QMessageBox.warning(self, "Validation Error", "Order quantity must be greater than zero.")
             return
 
         connection = get_connection()
@@ -2318,7 +2367,7 @@ class SuppliersPage(SuppliersPageUI, _SuppliersBase):
         try:
             cursor = connection.cursor()
             cursor.execute("""
-                SELECT StockQty, PreorderAmt, CategoryName
+                SELECT StockQty, PreorderAmt, CategoryName, CostPrice
                 FROM Products
                 WHERE Barcode = ?
             """, (self._selected_barcode,))
@@ -2328,7 +2377,7 @@ class SuppliersPage(SuppliersPageUI, _SuppliersBase):
                 QMessageBox.warning(self, "Validation Error", "Selected product no longer exists.")
                 return
 
-            stock_qty, preorder_amt, category_name = prod
+            stock_qty, preorder_amt, category_name, cost_price = prod
 
             if stock_qty > preorder_amt:
                 QMessageBox.warning(self, "Validation Error", "Selected product is no longer low-stock.")
@@ -2348,6 +2397,14 @@ class SuppliersPage(SuppliersPageUI, _SuppliersBase):
                 QMessageBox.warning(self, "Validation Error", "Selected supplier does not exist.")
                 return
 
+            unit_cost = float(cost_price) if cost_price is not None else 0.0
+            total_amount = round(unit_cost * ordered_qty, 2)
+            self.dspOrderTotal.setValue(total_amount)
+
+            if total_amount <= 0:
+                QMessageBox.warning(self, "Validation Error", "Product cost price must be greater than zero to place a restock order.")
+                return
+
             cursor.execute("""
                 INSERT INTO ResupplyOrders (Barcode, SupplierID, Qty, PlaceDate, TotalAmount)
                 VALUES (?, ?, ?, ?, ?)
@@ -2360,10 +2417,11 @@ class SuppliersPage(SuppliersPageUI, _SuppliersBase):
             """, (ordered_qty, self._selected_barcode))
 
             connection.commit()
-            QMessageBox.information(self, "Success", "Restock order placed successfully.")
+            QMessageBox.information(self, "Success", f"Restock order placed successfully (Total: Rs. {total_amount:.2f}).")
 
-            # Reset selection state to prevent accidental duplicate submission
+            # Reset selection state
             self._selected_barcode = None
+            self._selected_cost_price = 0.0
             self.lblOrderProduct.setText("-")
             self.lblOrderStock.setText("-")
             self.lblOrderReorder.setText("-")
@@ -2406,7 +2464,7 @@ class SuppliersPage(SuppliersPageUI, _SuppliersBase):
         self._apply_role_permissions()
 
     def _new_supplier(self):
-        if getattr(self.window(), "_employee", {}).get("role") != "Manager":
+        if getattr(self.window(), "_employee", {}).get("role", "") != "Manager":
             QMessageBox.warning(self, "Access Denied", "Only managers can add suppliers.")
             return
 
@@ -2418,7 +2476,7 @@ class SuppliersPage(SuppliersPageUI, _SuppliersBase):
         self._apply_role_permissions()
 
     def _delete_supplier(self):
-        if getattr(self.window(), "_employee", {}).get("role") != "Manager":
+        if getattr(self.window(), "_employee", {}).get("role", "") != "Manager":
             QMessageBox.warning(self, "Access Denied", "Only managers can delete suppliers.")
             return
 
@@ -2451,7 +2509,7 @@ class SuppliersPage(SuppliersPageUI, _SuppliersBase):
                 connection.close()
 
     def _save_supplier(self):
-        if getattr(self.window(), "_employee", {}).get("role") != "Manager":
+        if getattr(self.window(), "_employee", {}).get("role", "") != "Manager":
             QMessageBox.warning(self, "Access Denied", "Only managers can create or modify suppliers.")
             return
 
@@ -2473,7 +2531,6 @@ class SuppliersPage(SuppliersPageUI, _SuppliersBase):
         connection = get_connection()
         cursor = connection.cursor()
         try:
-            # Check email uniqueness while excluding the current supplier on updates
             if email:
                 if is_new:
                     cursor.execute("SELECT SupplierID FROM Suppliers WHERE Email = ?", (email,))
