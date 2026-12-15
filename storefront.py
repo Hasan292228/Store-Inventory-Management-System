@@ -6,30 +6,20 @@ Driver    : pyodbc  (pip install pyodbc)
 Security  : bcrypt  (pip install bcrypt)
 Auth      : Windows Authentication
 Server    : .\\SQLEXPRESS
-
-This application handles the customer-facing side of the store:
-1. Customer Sign In & Registration (with bcrypt hashed passwords).
-2. Browse products, filter by category, view product specifications.
-3. Shopping cart, voucher codes, loyalty points redemption, and online order placement.
-4. Customer profile management (name, contact, password update) & loyalty card status.
-5. Category follow preferences (stored in BrowseCategory table).
-
-HOW TO USE THIS FILE
---------------------
-1.  Methods starting with 'populate_' are already structured to fetch
-    and render data into the QTableWidgets.
-2.  Every place you need to complete an action has a  # TODO:  comment
-    explaining the query, widget connections, and business logic.
 """
 
 import sys
 import os
+import re
 import pyodbc
 import bcrypt
+from pathlib import Path
+from dotenv import load_dotenv
 from PyQt6 import uic
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import Qt, QDate
+from PyQt6.QtGui import QPixmap
 from PyQt6.QtWidgets import (
-    QApplication, QDialog, QMainWindow, QWidget,
+    QApplication, QDialog, QMainWindow,
     QTableWidgetItem, QHeaderView, QListWidgetItem, QMessageBox
 )
 
@@ -52,16 +42,24 @@ StorefrontWindowUI,    _StorefrontBase = uic.loadUiType(_ui("storefront.ui"))
 
 def get_connection() -> pyodbc.Connection:
     """
-    Returns an open pyodbc connection to RetailStoreDB using Windows Auth.
-    Call this whenever you need to interact with the database, and make sure
-    to call connection.close() when finished.
+    Returns an open pyodbc connection to RetailStoreDB via Windows Auth.
+    Loads server/database from .env if available, falling back to .\\SQLEXPRESS.
     """
-    return pyodbc.connect(
-        "DRIVER={ODBC Driver 17 for SQL Server};"
-        "SERVER=.\\SQLEXPRESS;"
-        "DATABASE=RetailStoreDB;"
+    dotenv_path = Path(__file__).parent / ".env"
+    load_dotenv(dotenv_path=dotenv_path, override=True)
+
+    server = os.getenv("server") or ".\\SQLEXPRESS"
+    database = os.getenv("database") or "RetailStoreDB"
+
+    connection_string = (
+        "Driver={ODBC Driver 18 for SQL Server};"
+        f"Server={server};"
+        f"Database={database};"
         "Trusted_Connection=yes;"
+        "Encrypt=yes;"
+        "TrustServerCertificate=yes;"
     )
+    return pyodbc.connect(connection_string)
 
 
 # ===========================================================================
@@ -69,19 +67,15 @@ def get_connection() -> pyodbc.Connection:
 # ===========================================================================
 
 def hash_password(plain_password: str) -> str:
-    """
-    Hashes a plaintext password using bcrypt with a unique salt.
-    Returns the decoded UTF-8 hash string (stored in NVARCHAR(255)).
-    """
+    """Hashes a plaintext password with bcrypt. Returns a UTF-8 hash string."""
     salt = bcrypt.gensalt()
     return bcrypt.hashpw(plain_password.encode("utf-8"), salt).decode("utf-8")
 
 
 def check_password(plain_password: str, hashed_password: str) -> bool:
-    """
-    Verifies a plaintext password against a stored bcrypt hash string.
-    Returns True if the password matches, False otherwise.
-    """
+    """Returns True if plain_password matches the stored bcrypt hash."""
+    if not hashed_password:
+        return False
     try:
         return bcrypt.checkpw(
             plain_password.encode("utf-8"),
@@ -96,9 +90,7 @@ def check_password(plain_password: str, hashed_password: str) -> bool:
 # ===========================================================================
 
 def _fill_table(table_widget, rows, stretch_col: int = 0):
-    """
-    Clears table_widget, inserts rows, and sets column resizing.
-    """
+    """Clears table_widget, inserts rows, and sets column resizing."""
     table_widget.setRowCount(0)
     for row_index, row_data in enumerate(rows):
         table_widget.insertRow(row_index)
@@ -108,138 +100,167 @@ def _fill_table(table_widget, rows, stretch_col: int = 0):
                 QTableWidgetItem("" if cell is None else str(cell))
             )
     header = table_widget.horizontalHeader()
-    col_count = table_widget.columnCount()
-    for c in range(col_count):
-        mode = (QHeaderView.ResizeMode.Stretch
-                if c == stretch_col
-                else QHeaderView.ResizeMode.ResizeToContents)
+    for c in range(table_widget.columnCount()):
+        mode = (
+            QHeaderView.ResizeMode.Stretch
+            if c == stretch_col
+            else QHeaderView.ResizeMode.ResizeToContents
+        )
         header.setSectionResizeMode(c, mode)
 
 
 # ===========================================================================
-# CUSTOMER AUTHENTICATION DIALOG (shop_login.ui)
+# CUSTOMER AUTHENTICATION DIALOG
 # ===========================================================================
 
 class CustomerLoginDialog(CustomerLoginDialogUI, _CustLoginBase):
     """
     Customer sign-in and account creation dialog.
-    Sets self.logged_in_customer to the authenticated customer row on success.
+    Sets self.logged_in_customer to a tuple:
+        (CustomerID, CustomerEmail, PasswordHash, FirstName, LastName, Contact)
     """
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setupUi(self)
         self.logged_in_customer = None
+        self.tabs.setCurrentIndex(0)  # Default to Sign In tab
         self._connect_signals()
 
     def _connect_signals(self):
-        # TODO: Connect btnSignIn and btnRegister to their handlers below.
         self.btnSignIn.clicked.connect(self._handle_sign_in)
+        self.edPassword.returnPressed.connect(self._handle_sign_in)
         self.btnRegister.clicked.connect(self._handle_register)
+        self.edRegConfirm.returnPressed.connect(self._handle_register)
+        self.tabs.currentChanged.connect(lambda _: self.lblError.setVisible(False))
+
+    def _show_error(self, message: str):
+        self.lblError.setText(message)
+        self.lblError.setVisible(True)
 
     def _handle_sign_in(self):
-        """
-        Validates customer credentials against Customers using bcrypt.
-        """
-        email    = self.edEmail.text().strip()
+        """Validates customer credentials against Customers using bcrypt."""
+        email = self.edEmail.text().strip()
         password = self.edPassword.text()
 
         if not email or not password:
-            self.lblError.setText("Please enter both email and password.")
-            self.lblError.setVisible(True)
+            self._show_error("Please enter both email and password.")
             return
 
-        # TODO: Replace the stub below with the real database query & bcrypt check.
-        #
-        #   STEPS:
-        #   1.  Open connection: connection = get_connection()
-        #   2.  Write SQL query to fetch customer by CustomerEmail (include PasswordHash).
-        #   3.  Fetch row and close connection.
-        #   4.  Verify password using check_password(password, row[2]).
-        #   5.  If valid, set self.logged_in_customer = row and self.accept().
-        #       Otherwise, show error in self.lblError.
+        connection = get_connection()
+        try:
+            cursor = connection.cursor()
+            cursor.execute("""
+                SELECT CustomerID, CustomerEmail, PasswordHash, FirstName, LastName, Contact
+                FROM Customers
+                WHERE CustomerEmail = ?
+            """, (email,))
+            row = cursor.fetchone()
+        except Exception as e:
+            self._show_error(f"Database error: {e}")
+            return
+        finally:
+            connection.close()
 
-        # ── STUB (remove once you implement the database check above) ─────
-        if email and password:
-            # Fake mock customer: (CustomerID, Email, PasswordHash, FirstName, LastName, Contact)
-            self.logged_in_customer = (1, email, "", "John", "Doe", "0300-1234567")
-            self.lblError.setVisible(False)
-            self.accept()
-        else:
-            self.lblError.setText("Invalid credentials.")
-            self.lblError.setVisible(True)
-        # ───────────────────────────────────────────────────────────────────
+        if row is None or not check_password(password, row[2]):
+            self._show_error("Invalid email or password.")
+            return
+
+        self.logged_in_customer = tuple(row)
+        self.lblError.setVisible(False)
+        self.accept()
 
     def _handle_register(self):
-        """
-        Registers a new customer into Customers with bcrypt password hashing.
-        """
+        """Registers a new online customer account into Customers with bcrypt hashing."""
         first_name = self.edRegFirstName.text().strip()
-        last_name  = self.edRegLastName.text().strip()
-        email      = self.edRegEmail.text().strip()
-        contact    = self.edRegContact.text().strip()
-        password   = self.edRegPassword.text()
-        confirm    = self.edRegConfirm.text()
+        last_name = self.edRegLastName.text().strip()
+        email = self.edRegEmail.text().strip()
+        contact = self.edRegContact.text().strip()
+        password = self.edRegPassword.text()
+        confirm = self.edRegConfirm.text()
 
         if not (first_name and last_name and email and password):
-            self.lblError.setText("Please fill in all required fields.")
-            self.lblError.setVisible(True)
+            self._show_error("Please fill in all required fields.")
+            return
+
+        if not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", email):
+            self._show_error("Please enter a valid email address.")
+            return
+
+        if contact and not re.fullmatch(r"[0-9\-]{10,15}", contact):
+            self._show_error("Contact must be 10-15 digits/dashes (e.g. 0300-1234567).")
             return
 
         if password != confirm:
-            self.lblError.setText("Passwords do not match.")
-            self.lblError.setVisible(True)
+            self._show_error("Passwords do not match.")
             return
 
-        # TODO: Validate email format (must contain '@' and '.').
-        # TODO: Validate contact is digits/dashes only, 10-15 characters.
+        pwd_hash = hash_password(password)
+        contact_val = contact if contact else None
 
-        # TODO: Write registration query with bcrypt hashing.
-        #
-        #   STEPS:
-        #   1.  Hash password with hash_password(password).
-        #   2.  Open connection = get_connection().
-        #   3.  Write SQL query to check if email already exists in Customers.
-        #   4.  Write SQL query to insert new customer into Customers.
-        #   5.  Commit changes.
-        #   6.  Fetch newly created customer row and set self.logged_in_customer = row.
-        #   7.  Close connection and call self.accept().
+        connection = get_connection()
+        try:
+            cursor = connection.cursor()
+            cursor.execute("SELECT 1 FROM Customers WHERE CustomerEmail = ?", (email,))
+            if cursor.fetchone() is not None:
+                self._show_error("An account with this email already exists.")
+                return
 
-        # ── STUB (remove once implemented) ────────────────────────────────
-        self.logged_in_customer = (1, email, "", first_name, last_name, contact)
-        self.lblError.setVisible(False)
-        self.accept()
-        # ───────────────────────────────────────────────────────────────────
+            cursor.execute("""
+                INSERT INTO Customers (CustomerEmail, PasswordHash, FirstName, LastName, Contact)
+                OUTPUT inserted.CustomerID
+                VALUES (?, ?, ?, ?, ?)
+            """, (email, pwd_hash, first_name, last_name, contact_val))
+            new_id = cursor.fetchone()[0]
+            connection.commit()
+
+            self.logged_in_customer = (new_id, email, pwd_hash, first_name, last_name, contact_val)
+            self.lblError.setVisible(False)
+            self.accept()
+        except pyodbc.IntegrityError:
+            connection.rollback()
+            self._show_error("This email is already registered.")
+        except Exception as e:
+            connection.rollback()
+            self._show_error(f"Registration failed: {e}")
+        finally:
+            connection.close()
 
 
 # ===========================================================================
-# STOREFRONT MAIN WINDOW (storefront.ui)
+# STOREFRONT MAIN WINDOW
 # ===========================================================================
 
 class StorefrontWindow(StorefrontWindowUI, _StorefrontBase):
     """
-    Main storefront interface with 3 tabs:
-    - Shop            : Browse products & view item details
-    - Cart & Checkout : Cart list, vouchers, loyalty points, payment & place order
-    - My Account      : Customer details, password update, loyalty card & followed categories
+    Customer-facing storefront with 3 tabs:
+    - Shop            : Browse products (followed categories first) & inspect details
+    - Cart & Checkout : Cart management, category vouchers, loyalty points & order placement
+    - My Account      : Profile editing, password update, loyalty card & followed categories
     """
 
     def __init__(self, customer=None, parent=None):
         super().__init__(parent)
         self.setupUi(self)
-        self.customer = customer  # (CustomerID, Email, PasswordHash, FirstName, LastName, Contact)
-        self._cart_items = []     # List of dicts: {barcode, name, qty, unit_price}
-        self._voucher_discount_pct = 0.0
-        self._voucher_categories = set()  # Set of CategoryNames eligible for the active voucher
+        self.customer = list(customer) if customer else None
+        self.logged_out = False
+
+        # Cart & Pricing State
+        # Each item: {'barcode': str, 'name': str, 'qty': int, 'unit_price': float, 'category': str}
+        self._cart_items = []
+        self._active_voucher = None  # {'code': str, 'pct': float, 'categories': set, 'min_amt': float, 'max_amt': float}
+        self._cashback_rate = 0.0
+        self._available_points = 0
+        self._card_active = False
         self._points_redeemed = 0
         self._points_val = 0.0
+        self._final_total = 0.0
 
         self._init_customer_session()
         self._connect_signals()
         self.refresh()
 
     def _init_customer_session(self):
-        """Displays the welcome name on the top bar."""
         if self.customer:
             name = f"{self.customer[3]} {self.customer[4]}".strip()
             self.lblWelcome.setText(f"Welcome, {name}")
@@ -250,283 +271,714 @@ class StorefrontWindow(StorefrontWindowUI, _StorefrontBase):
         # Top bar
         self.btnLogout.clicked.connect(self._handle_logout)
 
-        # Tab: Shop
-        # TODO: Connect edSearch.textChanged to _filter_products.
-        # TODO: Connect cmbCategory.currentIndexChanged to _filter_products.
-        # TODO: Connect tblShopProducts.itemSelectionChanged to _load_product_detail.
-        # TODO: Connect btnAddToCart.clicked to _add_to_cart.
+        # Tab 1: Shop
         self.edSearch.textChanged.connect(self._filter_products)
         self.cmbCategory.currentIndexChanged.connect(self._filter_products)
         self.tblShopProducts.itemSelectionChanged.connect(self._load_product_detail)
         self.btnAddToCart.clicked.connect(self._add_to_cart)
 
-        # Tab: Cart & Checkout
-        # TODO: Connect btnRemoveFromCart.clicked to _remove_from_cart.
-        # TODO: Connect btnApplyVoucher.clicked to _apply_voucher.
-        # TODO: Connect btnApplyPoints.clicked to _apply_points.
-        # TODO: Connect btnPlaceOrder.clicked to _place_order.
+        # Tab 2: Cart & Checkout
         self.btnRemoveFromCart.clicked.connect(self._remove_from_cart)
         self.btnApplyVoucher.clicked.connect(self._apply_voucher)
         self.btnApplyPoints.clicked.connect(self._apply_points)
         self.btnPlaceOrder.clicked.connect(self._place_order)
 
-        # Tab: My Account
-        # TODO: Connect btnSaveAccount.clicked to _save_account.
+        # Tab 3: My Account
         self.btnSaveAccount.clicked.connect(self._save_account)
 
     def refresh(self):
-        """Loads categories, shop products, and account profile."""
+        """Reloads categories, product catalog (with followed categories first), and account info."""
         self.populate_categories_combo()
-        self.populate_shop_products()
+        self._filter_products()
         self._load_account_profile()
 
     def _handle_logout(self):
-        """Closes the storefront and returns to the customer login dialog."""
+        """Signs out and signals main() to return to CustomerLoginDialog."""
+        self.logged_out = True
         self.close()
-        login = CustomerLoginDialog()
-        if login.exec() == QDialog.DialogCode.Accepted and login.logged_in_customer:
-            new_window = StorefrontWindow(customer=login.logged_in_customer)
-            new_window.show()
-            self._keep_ref = new_window
 
     # ── TAB 1: SHOP ─────────────────────────────────────────────────────────
 
     def populate_categories_combo(self):
         """Populates cmbCategory with 'All categories' and all Categories from DB."""
+        current_selection = self.cmbCategory.currentText()
         connection = get_connection()
-        cursor = connection.cursor()
+        try:
+            cursor = connection.cursor()
+            cursor.execute("SELECT CategoryName FROM Categories ORDER BY CategoryName")
+            rows = cursor.fetchall()
+        finally:
+            connection.close()
 
-        # TODO: Write SQL query to fetch all category names.
-        cursor.execute("SELECT TOP 0 1")  # ← Replace with your query
-        rows = cursor.fetchall()
-        connection.close()
-
+        self.cmbCategory.blockSignals(True)
         self.cmbCategory.clear()
         self.cmbCategory.addItem("All categories")
         for row in rows:
             self.cmbCategory.addItem(row[0])
 
+        idx = self.cmbCategory.findText(current_selection)
+        if idx >= 0:
+            self.cmbCategory.setCurrentIndex(idx)
+        self.cmbCategory.blockSignals(False)
+
     def populate_shop_products(self, search="", category="All categories"):
         """
         Fills tblShopProducts from Products.
+        Followed categories (in BrowseCategory) are listed first.
         Columns: Name | Category | Price | Warranty | Availability
+        Stores Barcode in Qt.ItemDataRole.UserRole on column 0.
         """
+        customer_id = self.customer[0] if self.customer else -1
+
+        query = """
+            SELECT
+                p.Barcode,
+                p.Name,
+                p.CategoryName,
+                p.SalePrice,
+                p.WarrantyPeriod,
+                p.StockQty
+            FROM Products p
+            LEFT JOIN BrowseCategory bc
+                ON p.CategoryName = bc.CategoryName
+               AND bc.CustomerID = ?
+            WHERE p.StockQty > 0
+        """
+        params = [customer_id]
+
+        if search:
+            query += " AND (p.Name LIKE ? OR p.Description LIKE ? OR p.CategoryName LIKE ?)"
+            wildcard = f"%{search}%"
+            params.extend([wildcard, wildcard, wildcard])
+
+        if category and category != "All categories":
+            query += " AND p.CategoryName = ?"
+            params.append(category)
+
+        query += " ORDER BY CASE WHEN bc.CategoryName IS NOT NULL THEN 0 ELSE 1 END, p.Name ASC"
+
         connection = get_connection()
-        cursor = connection.cursor()
+        try:
+            cursor = connection.cursor()
+            cursor.execute(query, params)
+            rows = cursor.fetchall()
+        finally:
+            connection.close()
 
-        # TODO: Write parameterised SQL query to fetch in-stock products
-        #       with optional search and category filters.
-        cursor.execute("SELECT TOP 0 1, 2, 3, 4, 5")  # ← Replace with your query
-        rows = cursor.fetchall()
-        connection.close()
+        self.tblShopProducts.setRowCount(0)
+        for row_idx, r in enumerate(rows):
+            barcode, name, cat_name, sale_price, warranty, stock_qty = r
+            warranty_str = f"{warranty} mos" if warranty and int(warranty) > 0 else "No warranty"
+            avail_str = f"In stock ({stock_qty})"
 
-        _fill_table(self.tblShopProducts, rows, stretch_col=0)
+            display_vals = [
+                str(name),
+                str(cat_name),
+                f"Rs {float(sale_price):.2f}",
+                warranty_str,
+                avail_str
+            ]
 
-    def _filter_products(self):
-        """Triggered when the search text or selected category changes."""
+            self.tblShopProducts.insertRow(row_idx)
+            for col_idx, val in enumerate(display_vals):
+                item = QTableWidgetItem(val)
+                if col_idx == 0:
+                    item.setData(Qt.ItemDataRole.UserRole, str(barcode))
+                self.tblShopProducts.setItem(row_idx, col_idx, item)
+
+        header = self.tblShopProducts.horizontalHeader()
+        for c in range(self.tblShopProducts.columnCount()):
+            mode = (
+                QHeaderView.ResizeMode.Stretch
+                if c == 0
+                else QHeaderView.ResizeMode.ResizeToContents
+            )
+            header.setSectionResizeMode(c, mode)
+
+    def _filter_products(self, *args):
+        """Triggered when search text or selected category changes."""
         search = self.edSearch.text().strip()
         cat = self.cmbCategory.currentText()
         self.populate_shop_products(search=search, category=cat)
 
     def _load_product_detail(self):
-        """
-        TODO:
-        1. Get selected row: row = self.tblShopProducts.currentRow()
-        2. If row < 0, return early.
-        3. Get product name from col 0: name = self.tblShopProducts.item(row, 0).text()
-        4. Write SQL query to fetch product full details by product name from Products.
-        5. Populate detail panel:
-               self.lblProductName.setText(name_val)
-               self.lblProductPrice.setText(f"Rs {sale_price:.2f}")
-               self.lblProductWarranty.setText(f"Warranty: {warranty} months")
-               self.lblProductDescription.setText(description or "No description available.")
-               self.spnShopQty.setMaximum(stock_qty)
-           Optional: load image bytes into self.lblProductImage using QPixmap.
-        """
-        pass
+        """Loads selected product specifications and image into grpProductDetail."""
+        row = self.tblShopProducts.currentRow()
+        if row < 0:
+            return
+
+        name_item = self.tblShopProducts.item(row, 0)
+        if name_item is None:
+            return
+
+        barcode = name_item.data(Qt.ItemDataRole.UserRole)
+        if not barcode:
+            return
+
+        connection = get_connection()
+        try:
+            cursor = connection.cursor()
+            cursor.execute("""
+                SELECT p.Name, p.SalePrice, p.WarrantyPeriod, p.Description,
+                       p.StockQty, p.Image, c.BuyLimit
+                FROM Products p
+                JOIN Categories c ON p.CategoryName = c.CategoryName
+                WHERE p.Barcode = ?
+            """, (barcode,))
+            prod = cursor.fetchone()
+        finally:
+            connection.close()
+
+        if prod is None:
+            return
+
+        name_val, sale_price, warranty, description, stock_qty, image_raw, buy_limit = prod
+
+        self.lblProductName.setText(str(name_val))
+        self.lblProductPrice.setText(f"Rs {float(sale_price):.2f}")
+        warranty_text = f"Warranty: {warranty} months" if warranty and int(warranty) > 0 else "Warranty: None"
+        if buy_limit is not None and int(buy_limit) > 0:
+            warranty_text += f"  |  Max per order: {int(buy_limit)}"
+        self.lblProductWarranty.setText(warranty_text)
+        self.lblProductDescription.setText(description if description else "No description available.")
+
+        max_qty = int(stock_qty)
+        if buy_limit is not None and int(buy_limit) > 0:
+            max_qty = min(max_qty, int(buy_limit))
+        self.spnShopQty.setMaximum(max(1, max_qty))
+        self.spnShopQty.setValue(1)
+
+        # Load product thumbnail if available
+        self.lblProductImage.clear()
+        if image_raw and str(image_raw).strip() and str(image_raw).strip() != "None.jpg":
+            clean_rel = str(image_raw).lstrip("/")
+            full_path = os.path.normpath(os.path.join(_HERE, clean_rel))
+            if os.path.exists(full_path):
+                pixmap = QPixmap(full_path).scaled(
+                    120, 120,
+                    Qt.AspectRatioMode.KeepAspectRatio,
+                    Qt.TransformationMode.SmoothTransformation
+                )
+                if not pixmap.isNull():
+                    self.lblProductImage.setPixmap(pixmap)
+                    return
+
+        self.lblProductImage.setText("No image")
 
     def _add_to_cart(self):
-        """
-        TODO:
-        1. Ensure a product is selected (self.tblShopProducts.currentRow() >= 0).
-        2. Read qty = self.spnShopQty.value().
-        3. Get product name from tblShopProducts col 0; fetch Barcode and SalePrice from DB.
-        4. Check if product is already in self._cart_items — if so, increase qty instead of adding duplicate.
-        5. Append dict {barcode, name, qty, unit_price} to self._cart_items.
-        6. Add a row to tblCart: [Name, qty, unit_price, line_total].
-        7. Call self._recalculate_cart_totals().
-        8. Optionally switch to the Cart tab: self.tabs.setCurrentIndex(1).
-        """
-        pass
+        """Validates stock & category buy limits, then adds/merges item into tblCart."""
+        row = self.tblShopProducts.currentRow()
+        if row < 0:
+            QMessageBox.warning(self, "Selection Required", "Please select a product from the list first.")
+            return
+
+        name_item = self.tblShopProducts.item(row, 0)
+        if name_item is None:
+            return
+
+        barcode = str(name_item.data(Qt.ItemDataRole.UserRole))
+        add_qty = int(self.spnShopQty.value())
+
+        connection = get_connection()
+        try:
+            cursor = connection.cursor()
+            cursor.execute("""
+                SELECT p.Name, p.SalePrice, p.StockQty, p.CategoryName, c.BuyLimit
+                FROM Products p
+                JOIN Categories c ON p.CategoryName = c.CategoryName
+                WHERE p.Barcode = ?
+            """, (barcode,))
+            prod = cursor.fetchone()
+        finally:
+            connection.close()
+
+        if prod is None:
+            QMessageBox.warning(self, "Unavailable", "Selected product could not be found.")
+            return
+
+        prod_name, sale_price, stock_qty, category_name, buy_limit = prod
+        unit_price = float(sale_price)
+        stock_qty = int(stock_qty)
+
+        # Check existing quantity already in cart
+        existing_item = next((item for item in self._cart_items if item["barcode"] == barcode), None)
+        current_qty = existing_item["qty"] if existing_item else 0
+        proposed_qty = current_qty + add_qty
+
+        if proposed_qty > stock_qty:
+            QMessageBox.warning(
+                self, "Insufficient Stock",
+                f"Only {stock_qty} unit(s) of '{prod_name}' are currently in stock."
+            )
+            return
+
+        if buy_limit is not None and int(buy_limit) > 0 and proposed_qty > int(buy_limit):
+            QMessageBox.warning(
+                self, "Buy Limit Reached",
+                f"Maximum allowed quantity per order for '{prod_name}' is {int(buy_limit)}."
+            )
+            return
+
+        if existing_item:
+            existing_item["qty"] = proposed_qty
+            existing_item["unit_price"] = unit_price
+        else:
+            self._cart_items.append({
+                "barcode": barcode,
+                "name": str(prod_name),
+                "qty": add_qty,
+                "unit_price": unit_price,
+                "category": str(category_name)
+            })
+
+        self._sync_cart_table()
+        self._recalculate_cart_totals()
+        self.statusbar.showMessage(f"Added {add_qty} x {prod_name} to cart.", 3000)
+
+    def _sync_cart_table(self):
+        """Renders self._cart_items into tblCart (Product | Qty | Unit Price | Line Total)."""
+        self.tblCart.setRowCount(0)
+        for row_idx, item in enumerate(self._cart_items):
+            line_total = round(item["qty"] * item["unit_price"], 2)
+            row_vals = [
+                item["name"],
+                str(item["qty"]),
+                f"Rs {item['unit_price']:.2f}",
+                f"Rs {line_total:.2f}"
+            ]
+            self.tblCart.insertRow(row_idx)
+            for col_idx, val in enumerate(row_vals):
+                self.tblCart.setItem(row_idx, col_idx, QTableWidgetItem(val))
+
+        header = self.tblCart.horizontalHeader()
+        for c in range(self.tblCart.columnCount()):
+            mode = (
+                QHeaderView.ResizeMode.Stretch
+                if c == 0
+                else QHeaderView.ResizeMode.ResizeToContents
+            )
+            header.setSectionResizeMode(c, mode)
 
     # ── TAB 2: CART & CHECKOUT ──────────────────────────────────────────────
 
     def _remove_from_cart(self):
-        """
-        TODO:
-        1. Get selected row: row = self.tblCart.currentRow(); if row < 0 return.
-        2. Remove item from self._cart_items at index row.
-        3. Remove the row from tblCart: self.tblCart.removeRow(row).
-        4. Call self._recalculate_cart_totals().
-        """
-        pass
+        """Removes the selected row from self._cart_items and tblCart, then recalculates."""
+        row = self.tblCart.currentRow()
+        if row < 0 or row >= len(self._cart_items):
+            return
+
+        self._cart_items.pop(row)
+        self._sync_cart_table()
+        self._recalculate_cart_totals()
 
     def _apply_voucher(self):
-        """
-        TODO: Apply Category-Level Voucher Discount
-        1. Read code = self.edVoucher.text().strip().
-        2. Write SQL query with parameters to fetch active discount information by VoucherCode from Discounts table.
-        3. Validate MinOrderAmt / MaxOrderAmt against current cart subtotal.
-        4. Write SQL query with parameters to fetch all CategoryNames linked to this DiscountID from CategoryDiscounts table.
-        5. If valid:
-               self._voucher_discount_pct = DiscountPercentage
-               self._voucher_categories = set(fetched_categories)
-               self.lblVoucherInfo.setText(f"{DiscountPercentage:.0f}% discount on eligible categories applied!")
-           Else:
-               self.lblVoucherInfo.setText("Invalid or expired voucher code.")
-        6. Call self._recalculate_cart_totals().
-        """
-        pass
+        """Validates voucher code against Discounts and CategoryDiscounts."""
+        code = self.edVoucher.text().strip()
+        if not code:
+            self._active_voucher = None
+            self.lblVoucherInfo.setStyleSheet("color: #c0392b;")
+            self.lblVoucherInfo.setText("Please enter a voucher code.")
+            self._recalculate_cart_totals()
+            return
+
+        subtotal = sum(item["qty"] * item["unit_price"] for item in self._cart_items)
+
+        connection = get_connection()
+        try:
+            cursor = connection.cursor()
+            cursor.execute("""
+                SELECT DiscountID, DiscountPercentage, MinOrderAmt, MaxOrderAmt
+                FROM Discounts
+                WHERE VoucherCode = ?
+                  AND StartDate <= CAST(GETDATE() AS DATE)
+                  AND EndDate >= CAST(GETDATE() AS DATE)
+            """, (code,))
+            disc = cursor.fetchone()
+
+            if disc is None:
+                self._active_voucher = None
+                self.lblVoucherInfo.setStyleSheet("color: #c0392b;")
+                self.lblVoucherInfo.setText("Invalid or expired voucher code.")
+                self._recalculate_cart_totals()
+                return
+
+            discount_id, pct, min_amt, max_amt = disc
+            min_amt = float(min_amt or 0.0)
+            max_amt = float(max_amt) if (max_amt is not None and float(max_amt) > 0) else float("inf")
+
+            if subtotal < min_amt:
+                self._active_voucher = None
+                self.lblVoucherInfo.setStyleSheet("color: #c0392b;")
+                self.lblVoucherInfo.setText(f"Minimum order of Rs {min_amt:.2f} required for this voucher.")
+                self._recalculate_cart_totals()
+                return
+
+            cursor.execute("SELECT CategoryName FROM CategoryDiscounts WHERE DiscountID = ?", (discount_id,))
+            eligible_cats = {r[0] for r in cursor.fetchall()}
+        finally:
+            connection.close()
+
+        self._active_voucher = {
+            "code": code,
+            "pct": float(pct),
+            "categories": eligible_cats,
+            "min_amt": min_amt,
+            "max_amt": max_amt
+        }
+        self.lblVoucherInfo.setStyleSheet("color: #27ae60;")
+        self.lblVoucherInfo.setText(f"{float(pct):.0f}% discount on eligible categories applied!")
+        self._recalculate_cart_totals()
 
     def _apply_points(self):
-        """
-        TODO:
-        1. Read points = self.spnPointsToRedeem.value().
-        2. Validate points <= available points on the loyalty card.
-        3. Convert to discount value (e.g. 1 point = Rs 1.00).
-        4. Set self._points_redeemed = points; self._points_val = discount_value.
-        5. self.lblPointsValue.setText(f"- Rs {discount_value:.2f}")
-        6. Call self._recalculate_cart_totals().
-        """
-        pass
+        """Applies loyalty points redemption using the customer's card CashbackRate."""
+        if not self._card_active or self._available_points <= 0:
+            QMessageBox.warning(self, "Unavailable", "No active loyalty card with redeemable points.")
+            return
+
+        points = int(self.spnPointsToRedeem.value())
+        if points > self._available_points:
+            QMessageBox.warning(self, "Invalid Points", f"You only have {self._available_points} points available.")
+            return
+
+        discount_val = round(points * (self._cashback_rate / 100.0), 2)
+        self._points_redeemed = points
+        self._points_val = discount_val
+        self.lblPointsValue.setText(f"{points} pts = - Rs {discount_val:.2f}")
+        self._recalculate_cart_totals()
 
     def _recalculate_cart_totals(self):
-        """
-        TODO:
-        1. Loop through self._cart_items to compute subtotal (sum of qty * unit_price).
-        2. Compute voucher discount per item based on product category:
-           - For each item in self._cart_items, check its CategoryName (query or look up from Products).
-           - If CategoryName is in self._voucher_categories:
-                 item_discount = (qty * unit_price) * (self._voucher_discount_pct / 100.0)
-                 accumulate item_discount into total_voucher_discount.
-           - Items in non-qualifying categories receive no discount.
-        3. Points discount = self._points_val (already set in _apply_points).
-        4. Compute tax from category tax rates (e.g. fetch TaxRate from Categories and apply per item).
-        5. Final total = subtotal - total_voucher_discount - points_discount + tax.
-        6. Update labels:
-               self.lblSubtotal.setText(f"Rs {subtotal:.2f}")
-               self.lblDiscountAmt.setText(f"- Rs {total_voucher_discount:.2f}")
-               self.lblPointsAmt.setText(f"- Rs {points_discount:.2f}")
-               self.lblTax.setText(f"Rs {tax:.2f}")
-               self.lblTotal.setText(f"Rs {total:.2f}")
-        """
-        pass
+        """Recomputes subtotal, category voucher discounts, points discount, category tax, and final total."""
+        subtotal = sum(item["qty"] * item["unit_price"] for item in self._cart_items)
+
+        # Re-validate active voucher minimum if cart changed
+        if self._active_voucher is not None and subtotal < self._active_voucher["min_amt"]:
+            self._active_voucher = None
+            self.lblVoucherInfo.setStyleSheet("color: #c0392b;")
+            self.lblVoucherInfo.setText("Voucher removed (subtotal fell below minimum).")
+
+        # Fetch category tax rates in one query
+        tax_rates = {}
+        if self._cart_items:
+            connection = get_connection()
+            try:
+                cursor = connection.cursor()
+                cursor.execute("SELECT CategoryName, ISNULL(TaxRate, 0) FROM Categories")
+                tax_rates = {r[0]: float(r[1]) for r in cursor.fetchall()}
+            finally:
+                connection.close()
+
+        total_voucher_discount = 0.0
+        total_tax = 0.0
+
+        for item in self._cart_items:
+            line_subtotal = item["qty"] * item["unit_price"]
+            line_discount = 0.0
+
+            if self._active_voucher is not None:
+                if item["category"] in self._active_voucher["categories"]:
+                    max_cap = self._active_voucher["max_amt"]
+                    if total_voucher_discount < max_cap:
+                        raw_disc = line_subtotal * (self._active_voucher["pct"] / 100.0)
+                        line_discount = min(raw_disc, max_cap - total_voucher_discount)
+                        total_voucher_discount += line_discount
+
+            discounted_line = line_subtotal - line_discount
+            rate = tax_rates.get(item["category"], 0.0)
+            total_tax += discounted_line * (rate / 100.0)
+
+        # Cap points discount so total never goes negative
+        max_redeemable_rs = max(0.0, (subtotal - total_voucher_discount) + total_tax)
+        effective_points_discount = min(self._points_val, max_redeemable_rs)
+
+        final_total = max(0.0, (subtotal - total_voucher_discount) + total_tax - effective_points_discount)
+        self._final_total = round(final_total, 2)
+
+        self.lblSubtotal.setText(f"Rs {subtotal:.2f}")
+        self.lblDiscountAmt.setText(f"- Rs {total_voucher_discount:.2f}")
+        self.lblPointsAmt.setText(f"- Rs {effective_points_discount:.2f}")
+        self.lblTax.setText(f"Rs {total_tax:.2f}")
+        self.lblTotal.setText(f"Rs {self._final_total:.2f}")
 
     def _place_order(self):
         """
-        TODO: MT1 — Complete Sale (Online Store Channel)
-        Screen: Online Store → Cart & Checkout → Place order.
-        Entities:
-        - Written: Orders, OrderItems, Payments, Transactions, Products, LoyaltyCards
-        - Read: Categories, Discounts, CategoryDiscounts, Customers
-
-        1. Validate:
-           - Cart must have at least 1 item (self._cart_items).
-           - Customer must be logged in (self.customer).
-           - Delivery address is required: pteDeliveryAddress.toPlainText().strip() must not be empty.
-           - For each line item in self._cart_items:
-               * Verify PRODUCT.StockQty >= requested qty.
-               * Verify qty <= CATEGORY.BuyLimit (if BuyLimit is set for that category).
-           - If voucher was applied:
-               * Verify voucher code exists in Discounts table.
-               * Verify today's date is between StartDate and EndDate.
-               * Verify cart subtotal is between MinOrderAmt and MaxOrderAmt (if specified).
-
-        2. Price:
-           - Discount: Apply DiscountPercentage only to line items whose category is in CategoryDiscounts (self._voucher_categories).
-           - Points: Verify redeemed points <= LoyaltyCards.Points (active card only: ExpiryDate >= today)
-             and points value <= remaining amount after voucher discount.
-           - Tax: Calculate tax at CATEGORY.TaxRate on the discounted amount per item.
-
-        3. Insert (Online Store Sale):
-           - Begin transaction: connection.autocommit = False
-           - Orders: Type = 'Online', Status = 'Processing', DeliveryAddress = address, TotalAmt = final total.
-             Retrieve new OrderID using SCOPE_IDENTITY().
-           - OrderItems: Insert each cart item (OrderID, Barcode, Quantity, PricePaid).
-           - Payments: OrderID, Amount = final total, Type = cmbPaymentType ('Card', 'Bank transfer', 'Cash on delivery'),
-             Status = 'Pending' if payment type is 'Cash on delivery', otherwise 'Completed' (Paid).
-           - Transactions: OrderID, TransactionDate = SYSDATETIME(), Type = 'Sale', Amount = final total.
-
-        4. Update:
-           - Products: Decrement StockQty by ordered quantity (StockQty -= qty).
-             (Note: Any product that now reaches StockQty <= PreorderAmt appears in the stocker's low-stock list).
-           - LoyaltyCards: If customer has an active card, Points += (earned_points - redeemed_points).
-
-        5. Commit & Rollback:
-           - Wrap all operations in a try/except block.
-           - Any failure rolls back (connection.rollback()), so no order exists without lines, payment, transaction and stock change.
-           - On success: connection.commit(), show QMessageBox, clear cart (self._cart_items.clear(), tblCart.setRowCount(0)),
-             reset discounts and recalculate totals, and reload account profile.
+        MT1 — Complete Sale (Online Store Channel)
+        Atomically creates Orders, OrderItems, Payments, and Transactions,
+        decrements Products.StockQty, and updates LoyaltyCards.Points.
         """
-        pass
+        if not self.customer:
+            QMessageBox.warning(self, "Sign In Required", "Please sign in to place an order.")
+            return
+
+        if not self._cart_items:
+            QMessageBox.warning(self, "Empty Cart", "Your shopping cart is empty.")
+            return
+
+        delivery_address = self.pteDeliveryAddress.toPlainText().strip()
+        if not delivery_address:
+            QMessageBox.warning(self, "Delivery Address Required", "Please enter your delivery address.")
+            return
+
+        customer_id = self.customer[0]
+        payment_type = self.cmbPaymentType.currentText().strip()
+        payment_status = "Pending" if payment_type == "Cash on delivery" else "Completed"
+
+        connection = get_connection()
+        connection.autocommit = False
+        try:
+            cursor = connection.cursor()
+
+            # 1. Re-validate stock, buy limits, and fresh prices/tax rates inside transaction
+            subtotal = 0.0
+            validated_lines = []
+
+            for item in self._cart_items:
+                cursor.execute("""
+                    SELECT p.Name, p.SalePrice, p.StockQty, p.CategoryName,
+                           ISNULL(c.TaxRate, 0), c.BuyLimit
+                    FROM Products p
+                    JOIN Categories c ON p.CategoryName = c.CategoryName
+                    WHERE p.Barcode = ?
+                """, (item["barcode"],))
+                prod = cursor.fetchone()
+
+                if prod is None:
+                    raise ValueError(f"Product '{item['name']}' is no longer available.")
+
+                p_name, sale_price, stock_qty, cat_name, tax_rate, buy_limit = prod
+                qty = int(item["qty"])
+                unit_price = float(sale_price)
+
+                if qty > int(stock_qty):
+                    raise ValueError(f"Insufficient stock for '{p_name}'. Available: {stock_qty}.")
+
+                if buy_limit is not None and int(buy_limit) > 0 and qty > int(buy_limit):
+                    raise ValueError(f"'{p_name}' exceeds category buy limit of {int(buy_limit)}.")
+
+                line_sub = unit_price * qty
+                subtotal += line_sub
+                validated_lines.append({
+                    "barcode": item["barcode"],
+                    "qty": qty,
+                    "line_sub": line_sub,
+                    "category": cat_name,
+                    "tax_rate": float(tax_rate)
+                })
+
+            # 2. Re-validate active voucher if applied
+            voucher_pct = 0.0
+            voucher_cats = set()
+            voucher_max = float("inf")
+
+            if self._active_voucher is not None:
+                cursor.execute("""
+                    SELECT DiscountID, DiscountPercentage, MinOrderAmt, MaxOrderAmt
+                    FROM Discounts
+                    WHERE VoucherCode = ?
+                      AND StartDate <= CAST(GETDATE() AS DATE)
+                      AND EndDate >= CAST(GETDATE() AS DATE)
+                """, (self._active_voucher["code"],))
+                disc = cursor.fetchone()
+                if disc is None:
+                    raise ValueError("Applied voucher code has expired or is no longer valid.")
+
+                disc_id, d_pct, d_min, d_max = disc
+                if subtotal < float(d_min or 0.0):
+                    raise ValueError(f"Cart subtotal no longer meets the voucher minimum of Rs {float(d_min):.2f}.")
+
+                voucher_pct = float(d_pct)
+                voucher_max = float(d_max) if (d_max is not None and float(d_max) > 0) else float("inf")
+
+                cursor.execute("SELECT CategoryName FROM CategoryDiscounts WHERE DiscountID = ?", (disc_id,))
+                voucher_cats = {r[0] for r in cursor.fetchall()}
+
+            # 3. Compute exact line PricePaid (discounted + tax) and final total
+            total_voucher_disc = 0.0
+            total_tax = 0.0
+
+            for line in validated_lines:
+                line_disc = 0.0
+                if voucher_pct > 0 and line["category"] in voucher_cats and total_voucher_disc < voucher_max:
+                    raw_disc = line["line_sub"] * (voucher_pct / 100.0)
+                    line_disc = min(raw_disc, voucher_max - total_voucher_disc)
+                    total_voucher_disc += line_disc
+
+                discounted_sub = line["line_sub"] - line_disc
+                line_tax = discounted_sub * (line["tax_rate"] / 100.0)
+                total_tax += line_tax
+                line["price_paid"] = round(discounted_sub + line_tax, 2)
+
+            # 4. Validate loyalty card & redeemed points
+            cursor.execute("""
+                SELECT CardCode, Points, CashbackRate,
+                       CASE WHEN GETDATE() > ExpiryDate THEN 'Inactive' ELSE 'Active' END
+                FROM LoyaltyCards
+                WHERE CustomerID = ?
+            """, (customer_id,))
+            card = cursor.fetchone()
+
+            redeemed_pts = int(self._points_redeemed)
+            points_discount = 0.0
+
+            if redeemed_pts > 0:
+                if card is None or card[3] != "Active":
+                    raise ValueError("Your loyalty card is inactive or missing.")
+                if redeemed_pts > int(card[1]):
+                    raise ValueError("Insufficient loyalty points balance.")
+                points_discount = round(redeemed_pts * (float(card[2]) / 100.0), 2)
+
+            pre_points_total = (subtotal - total_voucher_disc) + total_tax
+            points_discount = min(points_discount, max(0.0, pre_points_total))
+            final_total = round(max(0.0, pre_points_total - points_discount), 2)
+
+            # 5. Insert Order, OrderItems, Payment, Transaction
+            cursor.execute("""
+                INSERT INTO Orders (OrderDate, Status, TotalAmt, Type, DeliveryAddress)
+                OUTPUT inserted.OrderID
+                VALUES (GETDATE(), 'Processing', ?, 'Online', ?)
+            """, (final_total, delivery_address))
+            new_order_id = cursor.fetchone()[0]
+
+            for line in validated_lines:
+                cursor.execute("""
+                    INSERT INTO OrderItems (OrderID, Barcode, Quantity, PricePaid)
+                    VALUES (?, ?, ?, ?)
+                """, (new_order_id, line["barcode"], line["qty"], line["price_paid"]))
+
+                cursor.execute("""
+                    UPDATE Products
+                    SET StockQty = StockQty - ?
+                    WHERE Barcode = ?
+                """, (line["qty"], line["barcode"]))
+
+            cursor.execute("""
+                INSERT INTO Payments (OrderID, Amount, Type, Status)
+                VALUES (?, ?, ?, ?)
+            """, (new_order_id, final_total, payment_type, payment_status))
+
+            cursor.execute("""
+                INSERT INTO Transactions (OrderID, TransactionDate, Type, Amount)
+                VALUES (?, GETDATE(), 'Sale', ?)
+            """, (new_order_id, final_total))
+
+            # 6. Update loyalty points if card is active
+            if card is not None and card[3] == "Active":
+                cashback_rate = float(card[2] or 0.0)
+                earned_pts = int(final_total * (cashback_rate / 100.0))
+                cursor.execute("""
+                    UPDATE LoyaltyCards
+                    SET Points = Points + ? - ?
+                    WHERE CardCode = ?
+                """, (earned_pts, redeemed_pts, card[0]))
+
+            connection.commit()
+
+            QMessageBox.information(
+                self,
+                "Order Placed",
+                f"Thank you! Your online order #{new_order_id} has been placed.\nTotal Paid: Rs {final_total:.2f}"
+            )
+
+            # Reset cart and checkout widgets
+            self._cart_items.clear()
+            self._active_voucher = None
+            self._points_redeemed = 0
+            self._points_val = 0.0
+            self.edVoucher.clear()
+            self.lblVoucherInfo.clear()
+            self.spnPointsToRedeem.setValue(0)
+            self.lblPointsValue.clear()
+            self._sync_cart_table()
+            self._recalculate_cart_totals()
+            self.refresh()
+
+        except ValueError as ve:
+            connection.rollback()
+            QMessageBox.warning(self, "Order Validation", str(ve))
+        except Exception as e:
+            connection.rollback()
+            QMessageBox.critical(self, "Order Error", f"Could not complete order:\n{e}")
+        finally:
+            connection.close()
 
     # ── TAB 3: MY ACCOUNT ───────────────────────────────────────────────────
 
     def _load_account_profile(self):
-        """Loads customer details, loyalty card info, and followed categories."""
+        """Loads customer profile, loyalty card info, and followed categories."""
         if not self.customer:
             return
 
         customer_id = self.customer[0]
         connection = get_connection()
-        cursor = connection.cursor()
+        try:
+            cursor = connection.cursor()
+            cursor.execute("""
+                SELECT CustomerEmail, FirstName, LastName, Contact
+                FROM Customers
+                WHERE CustomerID = ?
+            """, (customer_id,))
+            cust = cursor.fetchone()
+            if cust:
+                self.lblAccEmail.setText(cust[0] or "-")
+                self.edAccFirstName.setText(cust[1] or "")
+                self.edAccLastName.setText(cust[2] or "")
+                self.edAccContact.setText(cust[3] or "")
+                self.edAccNewPassword.clear()
 
-        # TODO: Write SQL query to fetch customer details by CustomerID.
-        cursor.execute("SELECT TOP 0 1, 2, 3, 4")  # ← Replace with your query
-        cust = cursor.fetchone()
-        if cust:
-            self.lblAccEmail.setText(cust[0])
-            self.edAccFirstName.setText(cust[1])
-            self.edAccLastName.setText(cust[2])
-            self.edAccContact.setText(cust[3] or "")
+            cursor.execute("""
+                SELECT CardCode, ExpiryDate, Points, CashbackRate,
+                       CASE WHEN GETDATE() > ExpiryDate THEN 'Inactive' ELSE 'Active' END AS Status
+                FROM LoyaltyCards
+                WHERE CustomerID = ?
+            """, (customer_id,))
+            card = cursor.fetchone()
+            if card:
+                code, expiry, points, cashback_rate, status = card
+                self._available_points = int(points or 0)
+                self._cashback_rate = float(cashback_rate or 0.0)
+                self._card_active = (status == "Active")
 
-        # TODO: Write SQL query to fetch loyalty card details by CustomerID.
-        cursor.execute("SELECT TOP 0 1, 2, 3, 4")  # ← Replace with your query
-        card = cursor.fetchone()
-        if card:
-            self.lblAccCardCode.setText(card[0])
-            self.lblAccExpiry.setText(str(card[1]))
-            self.lblAccPoints.setText(str(card[2]))
-            self.lblAccCardStatus.setText(card[3])
-            # Enable points redemption on Cart tab
-            self.lblPointsAvailable.setText(f"Available points: {card[2]}")
-            self.spnPointsToRedeem.setEnabled(True)
-            self.spnPointsToRedeem.setMaximum(card[2])
-            self.btnApplyPoints.setEnabled(True)
-        else:
-            self.lblAccCardCode.setText("No card assigned")
-            self.lblAccExpiry.setText("-")
-            self.lblAccPoints.setText("0")
-            self.lblAccCardStatus.setText("Inactive")
+                self.lblAccCardCode.setText(str(code))
+                self.lblAccExpiry.setText(str(expiry))
+                self.lblAccPoints.setText(str(self._available_points))
+                self.lblAccCardStatus.setText(status)
 
-        # Populate lstFollowCategories with all categories (check those the customer follows)
-        self._load_category_follow_list(cursor, customer_id)
+                if self._card_active:
+                    self.lblPointsAvailable.setText(
+                        f"Available points: {self._available_points} (Rate: {self._cashback_rate:.1f}%)"
+                    )
+                    self.spnPointsToRedeem.setEnabled(True)
+                    self.spnPointsToRedeem.setMaximum(max(0, self._available_points))
+                    self.btnApplyPoints.setEnabled(True)
+                else:
+                    self.lblPointsAvailable.setText("Loyalty card is expired")
+                    self.spnPointsToRedeem.setEnabled(False)
+                    self.btnApplyPoints.setEnabled(False)
+            else:
+                self._available_points = 0
+                self._cashback_rate = 0.0
+                self._card_active = False
 
-        connection.close()
+                self.lblAccCardCode.setText("No card assigned")
+                self.lblAccExpiry.setText("-")
+                self.lblAccPoints.setText("0")
+                self.lblAccCardStatus.setText("Inactive")
+
+                self.lblPointsAvailable.setText("No loyalty card on this account")
+                self.spnPointsToRedeem.setEnabled(False)
+                self.btnApplyPoints.setEnabled(False)
+
+            self._load_category_follow_list(cursor, customer_id)
+        finally:
+            connection.close()
 
     def _load_category_follow_list(self, cursor, customer_id: int):
-        """
-        Fills lstFollowCategories with all Categories.
-        Items that appear in BrowseCategory for this customer are checked.
-        """
+        """Fills lstFollowCategories with all Categories, ticking those in BrowseCategory."""
         self.lstFollowCategories.clear()
 
-        # TODO: Write SQL query to fetch all category names.
-        cursor.execute("SELECT TOP 0 1")  # ← Replace with your query
+        cursor.execute("SELECT CategoryName FROM Categories ORDER BY CategoryName")
         all_categories = [row[0] for row in cursor.fetchall()]
 
-        # TODO: Write SQL query to fetch followed category names for this CustomerID from BrowseCategory.
-        cursor.execute("SELECT TOP 0 1")  # ← Replace with your query
+        cursor.execute("SELECT CategoryName FROM BrowseCategory WHERE CustomerID = ?", (customer_id,))
         followed = {row[0] for row in cursor.fetchall()}
 
         for cat_name in all_categories:
@@ -538,43 +990,71 @@ class StorefrontWindow(StorefrontWindowUI, _StorefrontBase):
             self.lstFollowCategories.addItem(item)
 
     def _save_account(self):
-        """
-        Saves updated profile fields and followed categories.
-        """
+        """Validates and saves updated profile fields, optional new password, and followed categories."""
         if not self.customer:
             return
 
-        customer_id  = self.customer[0]
-        first_name   = self.edAccFirstName.text().strip()
-        last_name    = self.edAccLastName.text().strip()
-        contact      = self.edAccContact.text().strip()
+        customer_id = self.customer[0]
+        first_name = self.edAccFirstName.text().strip()
+        last_name = self.edAccLastName.text().strip()
+        contact = self.edAccContact.text().strip()
         new_password = self.edAccNewPassword.text()
 
-        # TODO: Validate first_name and last_name are not empty.
-        # TODO: Validate contact is digits/dashes only, 10-15 characters.
+        if not first_name or not last_name:
+            QMessageBox.warning(self, "Validation Error", "First name and last name are required.")
+            return
 
-        # TODO: Write UPDATE query for customer details.
-        #
-        #   STEPS:
-        #   1.  Open connection = get_connection().
-        #   2.  Write SQL query to update FirstName, LastName, Contact
-        #       (and PasswordHash if new_password is provided).
-        #   3.  Save followed categories (call _save_follow_categories).
-        #   4.  Commit changes and close connection.
-        #   5.  Show success message and reload profile info.
-        pass
+        if contact and not re.fullmatch(r"[0-9\-]{10,15}", contact):
+            QMessageBox.warning(self, "Validation Error", "Contact must be 10-15 digits/dashes.")
+            return
+
+        contact_val = contact if contact else None
+
+        connection = get_connection()
+        connection.autocommit = False
+        try:
+            cursor = connection.cursor()
+            if new_password:
+                pwd_hash = hash_password(new_password)
+                cursor.execute("""
+                    UPDATE Customers
+                    SET FirstName = ?, LastName = ?, Contact = ?, PasswordHash = ?
+                    WHERE CustomerID = ?
+                """, (first_name, last_name, contact_val, pwd_hash, customer_id))
+            else:
+                cursor.execute("""
+                    UPDATE Customers
+                    SET FirstName = ?, LastName = ?, Contact = ?
+                    WHERE CustomerID = ?
+                """, (first_name, last_name, contact_val, customer_id))
+
+            self._save_follow_categories(cursor, customer_id)
+            connection.commit()
+
+            # Update local session name
+            self.customer[3] = first_name
+            self.customer[4] = last_name
+            self.customer[5] = contact_val
+            self._init_customer_session()
+
+            QMessageBox.information(self, "Success", "Account details and followed categories saved.")
+            self.refresh()
+        except Exception as e:
+            connection.rollback()
+            QMessageBox.critical(self, "Error", f"Could not save account changes:\n{e}")
+        finally:
+            connection.close()
 
     def _save_follow_categories(self, cursor, customer_id: int):
-        """
-        Syncs lstFollowCategories checked state to BrowseCategory table.
-
-        TODO:
-        1.  Write SQL query to delete existing followed categories for this CustomerID from BrowseCategory.
-        2.  For each checked item in lstFollowCategories, write SQL query to insert
-            into BrowseCategory (CustomerID, CategoryName).
-        Note: Call this method INSIDE _save_account before connection.commit().
-        """
-        pass
+        """Syncs lstFollowCategories checked states into BrowseCategory."""
+        cursor.execute("DELETE FROM BrowseCategory WHERE CustomerID = ?", (customer_id,))
+        for i in range(self.lstFollowCategories.count()):
+            item = self.lstFollowCategories.item(i)
+            if item.checkState() == Qt.CheckState.Checked:
+                cursor.execute(
+                    "INSERT INTO BrowseCategory (CustomerID, CategoryName) VALUES (?, ?)",
+                    (customer_id, item.text())
+                )
 
 
 # ===========================================================================
@@ -583,21 +1063,22 @@ class StorefrontWindow(StorefrontWindowUI, _StorefrontBase):
 
 def main():
     app = QApplication(sys.argv)
-
-    # Classic Windows style look
     app.setStyle("Windows")
     app.setStyleSheet("")
 
-    # Step 1: Customer sign in / register dialog
-    login = CustomerLoginDialog()
-    if login.exec() != QDialog.DialogCode.Accepted or not login.logged_in_customer:
-        sys.exit(0)
+    while True:
+        login = CustomerLoginDialog()
+        if login.exec() != QDialog.DialogCode.Accepted or not login.logged_in_customer:
+            break
 
-    # Step 2: Open customer storefront window
-    store = StorefrontWindow(customer=login.logged_in_customer)
-    store.show()
+        store = StorefrontWindow(customer=login.logged_in_customer)
+        store.show()
+        app.exec()
 
-    sys.exit(app.exec())
+        if not store.logged_out:
+            break
+
+    sys.exit(0)
 
 
 if __name__ == "__main__":
