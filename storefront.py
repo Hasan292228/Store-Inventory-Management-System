@@ -286,53 +286,16 @@ class StorefrontWindow(StorefrontWindowUI, _StorefrontBase):
         # Tab 3: My Account
         self.btnSaveAccount.clicked.connect(self._save_account)
 
-        # Tab 4: Order History
-        self.btnRefreshHistory.clicked.connect(self._load_order_history)
-
     def refresh(self):
-        """Reloads categories, product catalog (with followed categories first), account info, and order history."""
+        """Reloads categories, product catalog (with followed categories first), and account info."""
         self.populate_categories_combo()
         self._filter_products()
         self._load_account_profile()
-        self._load_order_history()
 
     def _handle_logout(self):
         """Signs out and signals main() to return to CustomerLoginDialog."""
         self.logged_out = True
         self.close()
-
-    def _load_order_history(self):
-        """Populates tblOrderHistory with orders and payment status."""
-        if not self.customer:
-            self.tblOrderHistory.setRowCount(0)
-            return
-
-        connection = get_connection()
-        try:
-            cursor = connection.cursor()
-            cursor.execute("""
-                SELECT o.OrderID, o.OrderDate, o.Type, o.TotalAmt, o.Status,
-                       ISNULL(p.Status, 'N/A') AS PaymentStatus
-                FROM Orders o
-                LEFT JOIN Payments p ON o.OrderID = p.OrderID
-                ORDER BY o.OrderDate DESC
-            """)
-            rows = cursor.fetchall()
-        finally:
-            connection.close()
-
-        formatted = [
-            (
-                r[0],
-                r[1].strftime("%Y-%m-%d %H:%M") if hasattr(r[1], "strftime") else str(r[1]),
-                r[2],
-                f"Rs {float(r[3]):.2f}",
-                r[4],
-                r[5],
-            )
-            for r in rows
-        ]
-        _fill_table(self.tblOrderHistory, formatted, stretch_col=1)
 
     # ── TAB 1: SHOP ─────────────────────────────────────────────────────────
 
