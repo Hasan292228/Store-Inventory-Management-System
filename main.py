@@ -608,6 +608,7 @@ class SalesHistoryPage(SalesHistPageUI, _SalesHistBase):
         self.btnMarkPaid.clicked.connect(self._mark_paid)
         self.btnRefundSale.clicked.connect(self._open_refund)
         self.btnPrintReceipt.clicked.connect(self._print_receipt)
+        self.btnCancelOrder.clicked.connect(self._cancel_order)
 
     def refresh(self):
         self.populate_sales_table()
@@ -738,6 +739,72 @@ class SalesHistoryPage(SalesHistPageUI, _SalesHistBase):
             self._search_sales()
         else:
             QMessageBox.information(None, "Notice", "Only Pending or Processing Payments Can Be Marked as Completed")
+
+    def _cancel_order(self):
+        """
+        MT2/MT4 — Cancel Order
+        Atomically cancels an order, restores product stock, updates payment status,
+        and logs a refund transaction if payment was already completed.
+        Entities: Orders, Products, Payments, Transactions (Read: OrderItems)
+        """
+        row = self.tblSales.currentRow()
+        item = self.tblSales.item(row, 0)
+        if item is None:
+            return
+        order_id = int(item.data(0))
+        status_item = self.tblSales.item(row, 4)
+        if status_item is None:
+            return
+        order_status = str(status_item.data(0))
+
+        if order_status not in ("Processing", "Pending", "Shipped"):
+            QMessageBox.information(None, "Notice", "Only Processing, Pending, or Shipped orders can be cancelled.")
+            return
+
+        reply = QMessageBox.question(
+            self,
+            "Confirm Cancel Order",
+            f"Cancel Order #{order_id}? This will restore stock and update payment status.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+
+        connection = get_connection()
+        connection.autocommit = False
+        cursor = connection.cursor()
+        try:
+            # 1. Update Orders
+            cursor.execute("UPDATE Orders SET Status = 'Cancelled' WHERE OrderID = ?", (order_id,))
+
+            # 2. Restore Products.StockQty from OrderItems
+            cursor.execute("SELECT Barcode, Quantity FROM OrderItems WHERE OrderID = ?", (order_id,))
+            for barcode, qty in cursor.fetchall():
+                cursor.execute("UPDATE Products SET StockQty = StockQty + ? WHERE Barcode = ?", (qty, barcode))
+
+            # 3. Update Payments and log Transactions if already paid
+            cursor.execute("SELECT Status, Amount FROM Payments WHERE OrderID = ?", (order_id,))
+            pay = cursor.fetchone()
+            if pay is not None:
+                pay_status, pay_amt = pay[0], pay[1]
+                new_pay_status = "Refunded" if pay_status == "Completed" else "Cancelled"
+                cursor.execute("UPDATE Payments SET Status = ? WHERE OrderID = ?", (new_pay_status, order_id))
+                if pay_status == "Completed":
+                    cursor.execute(
+                        "INSERT INTO Transactions (OrderID, TransactionDate, Type, Amount) VALUES (?, GETDATE(), 'Refund', ?)",
+                        (order_id, pay_amt),
+                    )
+
+            connection.commit()
+            QMessageBox.information(self, "Order Cancelled", f"Order #{order_id} has been cancelled.")
+            self._search_sales()
+        except Exception as e:
+            connection.rollback()
+            QMessageBox.critical(self, "Error", f"Failed to cancel order: {e}")
+        finally:
+            cursor.close()
+            connection.close()
 
     def _open_refund(self):
         row = self.tblSales.currentRow()
