@@ -709,7 +709,7 @@ class SalesHistoryPage(SalesHistPageUI, _SalesHistBase):
         if status is None:
             return 
         status = str(status.data(0))
-        if status == "Shipped":
+        if status in ("Shipped", "Processing"):
             connection = get_connection()
             cursor = connection.cursor()
             cursor.execute("UPDATE Orders SET Status = 'Delivered' WHERE OrderID = ?", (orderID,))
@@ -717,7 +717,7 @@ class SalesHistoryPage(SalesHistPageUI, _SalesHistBase):
             connection.close()
             self._search_sales()
         else:
-            QMessageBox.information(None, "Notice", "Only Shipped Items Can Be Marked Delivered")
+            QMessageBox.information(None, "Notice", "Only Shipped or Processing Orders Can Be Marked Delivered")
 
     def _mark_paid(self):
         row = self.tblSales.currentRow()
@@ -729,7 +729,7 @@ class SalesHistoryPage(SalesHistPageUI, _SalesHistBase):
         if status is None:
             return 
         status = str(status.data(0))
-        if status == "Pending":
+        if status in ("Pending", "Processing"):
             connection = get_connection()
             cursor = connection.cursor()
             cursor.execute("UPDATE Payments SET Status = 'Completed' WHERE OrderID = ?", (orderID,))
@@ -737,7 +737,7 @@ class SalesHistoryPage(SalesHistPageUI, _SalesHistBase):
             connection.close()
             self._search_sales()
         else:
-            QMessageBox.information(None, "Notice", "Only Pending Payment Can be Marked as Completed")
+            QMessageBox.information(None, "Notice", "Only Pending or Processing Payments Can Be Marked as Completed")
 
     def _open_refund(self):
         row = self.tblSales.currentRow()

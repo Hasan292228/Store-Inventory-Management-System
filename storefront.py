@@ -536,15 +536,32 @@ class StorefrontWindow(StorefrontWindowUI, _StorefrontBase):
         self.statusbar.showMessage(f"Added {add_qty} x {prod_name} to cart.", 3000)
 
     def _sync_cart_table(self):
-        """Renders self._cart_items into tblCart (Product | Qty | Unit Price | Line Total)."""
+        """Renders self._cart_items into tblCart (Product | Qty | Unit Price | Discount | Line Total)."""
+        self.tblCart.setColumnCount(5)
+        self.tblCart.setHorizontalHeaderLabels(["Product", "Qty", "Unit Price", "Discount", "Line Total"])
         self.tblCart.setRowCount(0)
+
+        running_voucher_discount = 0.0
         for row_idx, item in enumerate(self._cart_items):
-            line_total = round(item["qty"] * item["unit_price"], 2)
+            line_subtotal = item["qty"] * item["unit_price"]
+            line_discount = 0.0
+
+            if self._active_voucher is not None:
+                if item["category"] in self._active_voucher["categories"]:
+                    max_cap = self._active_voucher["max_amt"]
+                    if running_voucher_discount < max_cap:
+                        raw_disc = line_subtotal * (self._active_voucher["pct"] / 100.0)
+                        line_discount = min(raw_disc, max_cap - running_voucher_discount)
+                        running_voucher_discount += line_discount
+
+            line_total = round(line_subtotal - line_discount, 2)
+            disc_str = f"- Rs {line_discount:.2f}" if line_discount > 0 else "Rs 0.00"
             row_vals = [
                 item["name"],
                 str(item["qty"]),
                 f"Rs {item['unit_price']:.2f}",
-                f"Rs {line_total:.2f}"
+                disc_str,
+                f"Rs {line_total:.2f}",
             ]
             self.tblCart.insertRow(row_idx)
             for col_idx, val in enumerate(row_vals):
@@ -698,6 +715,7 @@ class StorefrontWindow(StorefrontWindowUI, _StorefrontBase):
         self.lblPointsAmt.setText(f"- Rs {effective_points_discount:.2f}")
         self.lblTax.setText(f"Rs {total_tax:.2f}")
         self.lblTotal.setText(f"Rs {self._final_total:.2f}")
+        self._sync_cart_table()
 
     def _place_order(self):
         """
